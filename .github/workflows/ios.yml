@@ -1,0 +1,67 @@
+name: iOS
+
+on:
+  push:
+    branches: [main]
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ vars.IOS_RUNNER || 'macos-26-intel' }}
+    timeout-minutes: 40
+    env:
+      DD_DIR: ${{ github.workspace }}-cache/dd
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          X=$(ls -d /Applications/Xcode_2[6-9]*.app | grep -v -i beta | sort -V | tail -1)
+          sudo xcode-select -s "$X"
+          xcodebuild -version
+
+      - name: Core tests
+        run: swift test --package-path ios/Core
+
+      - name: Cache DerivedData
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.DD_DIR }}
+          key: dd-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: dd-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Generate project
+        run: |
+          curl -fsSL --retry 5 -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
+          cd ios && /tmp/xcodegen/xcodegen/bin/xcodegen generate
+
+      - name: Build
+        run: |
+          xcodebuild -project ios/Smooth.xcodeproj -scheme Smooth -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$DD_DIR" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            DEBUG_INFORMATION_FORMAT=dwarf COMPILER_INDEX_STORE_ENABLE=NO \
+            build > build.log 2>&1 || true
+          grep -E "error:" -A3 build.log | sort -u | head -120 || true
+          grep -q "BUILD SUCCEEDED" build.log
+
+      - name: Package IPA
+        run: |
+          mkdir Payload
+          cp -R "$DD_DIR/Build/Products/Release-iphoneos/Smooth.app" Payload/
+          zip -qry Smooth.ipa Payload
+          ls -la Smooth.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Smooth-unsigned-ipa
+          path: Smooth.ipa

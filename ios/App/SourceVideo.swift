@@ -1,0 +1,88 @@
+import AVFoundation
+import SmoothCore
+import VideoToolbox
+
+/// Всё, что нужно знать об исходнике до запуска.
+struct SourceVideo {
+    let url: URL
+    let name: String
+    let duration: Double
+    let fps: Double
+    /// Размер закодированного кадра (без поворота).
+    let width: Int
+    let height: Int
+    /// Размер на экране, с учётом поворота.
+    let displaySize: CGSize
+    let tenBit: Bool
+    let hdr: Bool
+    let codec: String
+    let audioTracks: Int
+
+    static func load(url: URL, name: String) async throws -> SourceVideo {
+        // VP9 в iOS есть, но приложение должно включить его само.
+        VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_VP9)
+        let asset = AVURLAsset(url: url)
+        let tracks: [AVAssetTrack]
+        do { tracks = try await asset.loadTracks(withMediaType: .video) } catch {
+            throw AppError("iOS не может открыть этот файл. Подходят MP4, MOV и M4V; MKV и WebM нужно сначала перепаковать в MP4.\n(\(error.localizedDescription))")
+        }
+        guard let track = tracks.first else { throw AppError("В файле нет видеодорожки.") }
+        let (natural, transform, fps, formats) = try await track.load(
+            .naturalSize, .preferredTransform, .nominalFrameRate, .formatDescriptions)
+        guard let format = formats.first else { throw AppError("Не удалось прочитать формат видео.") }
+        let size = CMVideoFormatDescriptionGetDimensions(format)
+        let ext = CMFormatDescriptionGetExtensions(format) as? [String: Any] ?? [:]
+        let transfer = ext[kCVImageBufferTransferFunctionKey as String] as? String
+        let hdr = transfer == kCVImageBufferTransferFunction_ITU_R_2100_HLG as String
+            || transfer == kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String
+        let bits = ext[kCMFormatDescriptionExtension_BitsPerComponent as String] as? Int ?? 8
+        let sub = CMFormatDescriptionGetMediaSubType(format)
+        let codec = String([24, 16, 8, 0].map { Character(UnicodeScalar(UInt8((sub >> $0) & 0xff))) })
+        let shown = CGRect(origin: .zero, size: natural).applying(transform)
+        return SourceVideo(
+            url: url, name: name,
+            duration: try await asset.load(.duration).seconds,
+            fps: Double(fps), width: Int(size.width), height: Int(size.height),
+            displaySize: CGSize(width: abs(shown.width), height: abs(shown.height)),
+            tenBit: hdr || bits > 8, hdr: hdr, codec: codec,
+            audioTracks: try await asset.loadTracks(withMediaType: .audio).count)
+    }
+
+    /// Причина, по которой движок Apple не возьмёт это видео, или nil.
+    func problem(targetFPS: Int) -> String? {
+        if let p = EngineSupport.problem(width: width, height: height) { return p }
+        if fps >= Double(targetFPS) - 0.5 {
+            return "В видео уже \(fps.formatted(.number.precision(.fractionLength(0...2)))) fps. Выберите частоту выше."
+        }
+        return nil
+    }
+}
+
+enum EngineSupport {
+    static var isSupported: Bool { VTFrameRateConversionConfiguration.isSupported }
+    static var minimum: CMVideoDimensions? { VTFrameRateConversionConfiguration.minimumDimensions }
+    static var maximum: CMVideoDimensions? { VTFrameRateConversionConfiguration.maximumDimensions }
+
+    static func problem(width: Int, height: Int) -> String? {
+        guard isSupported else { return "Это устройство не поддерживает качественную интерполяцию Apple (VTFrameRateConversion)." }
+        if let m = maximum, m.width > 0, m.height > 0, width > Int(m.width) || height > Int(m.height) {
+            return "Кадр \(width)×\(height) больше предела движка \(m.width)×\(m.height)."
+        }
+        if let m = minimum, width < Int(m.width) || height < Int(m.height) {
+            return "Кадр \(width)×\(height) меньше минимума движка \(m.width)×\(m.height)."
+        }
+        return nil
+    }
+
+    static var report: String {
+        func text(_ d: CMVideoDimensions?) -> String { d.map { "\($0.width)×\($0.height)" } ?? "не указан" }
+        var machine = [CChar](repeating: 0, count: 64), size = 64
+        sysctlbyname("hw.machine", &machine, &size, nil, 0)
+        return """
+        Устройство: \(String(cString: machine)), iOS \(ProcessInfo.processInfo.operatingSystemVersionString)
+        Память: всего \(Int(ProcessInfo.processInfo.physicalMemory).megabytes), доступно приложению \(Memory.available.megabytes)
+        Движок Apple: \(isSupported ? "поддерживается" : "НЕ поддерживается")
+        Размер кадра: от \(text(minimum)) до \(text(maximum))
+        """
+    }
+}

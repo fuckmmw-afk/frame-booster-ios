@@ -1,0 +1,49 @@
+name: Smooth
+options:
+  deploymentTarget:
+    iOS: "26.0"
+  developmentLanguage: ru
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+    TARGETED_DEVICE_FAMILY: "1"
+packages:
+  SmoothCore:
+    path: Core
+targets:
+  Smooth:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+    dependencies:
+      - package: SmoothCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: space.fuckmmw.smooth
+        PRODUCT_NAME: Smooth
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: "NO"
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Smooth
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIUserInterfaceStyle: Dark
+        CADisableMinimumFrameDurationOnPhone: true
+        NSPhotoLibraryAddUsageDescription: Чтобы сохранить готовое видео в Фото.
+        UIRequiredDeviceCapabilities: [arm64]
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+schemes:
+  Smooth:
+    build:
+      targets:
+        Smooth: all
