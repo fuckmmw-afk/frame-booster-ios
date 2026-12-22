@@ -172,11 +172,11 @@ do {
     let first = FilmRunner(job: job, source: video, environment: env, onStatus: { _ in })
     env.onStart = { n, converter in
         guard n == 2 else { return first.control.thermalState = { .nominal } }
-        // «Свернули приложение» ровно на 12-й проверке шлагбаума, то есть посреди сегмента.
+        // «Свернули приложение» на 22-й паре: 16 уходит на запас перед сегментом, остальные уже в нём.
         let calls = Counter()
         first.control.thermalState = {
             calls.value += 1
-            if calls.value == 12 { converter.finishEarly() }
+            if calls.value == 22 { converter.finishEarly() }
             return .nominal
         }
     }
