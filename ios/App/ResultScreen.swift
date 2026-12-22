@@ -7,6 +7,7 @@ struct ResultScreen: View {
     @State private var player: ComparePlayer
     @State private var split: CGFloat = 0.5
     @State private var exporting = false
+    @State private var confirmLeave = false
 
     init(source: SourceVideo, result: ConvertResult) {
         self.source = source
@@ -50,7 +51,7 @@ struct ResultScreen: View {
                     .disabled(model.savedToPhotos || model.saving)
                     Button { exporting = true } label: { Label("Сохранить в Файлы", systemImage: "folder").frame(maxWidth: .infinity) }
                         .buttonStyle(.glass)
-                    Button { player.disappear(); model.backToSource() } label: { Text("Другой отрезок").frame(maxWidth: .infinity) }
+                    Button { if model.isFilmResult { confirmLeave = true } else { leave() } } label: { Text(model.isFilmResult ? "Закончить с этим фильмом" : "Другой отрезок").frame(maxWidth: .infinity) }
                         .buttonStyle(.glass)
                 }
                 .controlSize(.large)
@@ -59,8 +60,13 @@ struct ResultScreen: View {
         }
         .onAppear { player.appear() }
         .onDisappear { player.disappear() }
+        .confirmationDialog("Удалить готовый фильм из приложения?", isPresented: $confirmLeave, titleVisibility: .visible) {
+            Button("Удалить", role: .destructive) { leave() }
+        } message: { Text("Копии, сохранённые в Фото или Файлы, останутся.") }
         .sheet(isPresented: $exporting) { FileExporter(url: result.url).ignoresSafeArea() }
     }
+
+    private func leave() { player.disappear(); model.backToSource() }
 
     private var comparison: some View {
         CompareVideo(before: player.before, after: player.after, split: split)

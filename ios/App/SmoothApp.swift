@@ -7,7 +7,6 @@ struct SmoothApp: App {
 
     init() {
         try? AVAudioSession.sharedInstance().setCategory(.playback)
-        WorkFiles.removeAll()
     }
 
     var body: some Scene {

@@ -17,20 +17,36 @@ struct SettingsScreen: View {
                 } header: { Text("Интерполяция") }
 
                 Section {
+                    Toggle("Не смешивать склейки", isOn: $model.detectCuts)
+                    if model.detectCuts {
+                        slider("Порог склейки", model.cutThreshold.formatted(.number.precision(.fractionLength(2))), $model.cutThreshold, 0.2...0.9, 0.05)
+                    }
+                } header: { Text("Смена сцен") } footer: {
+                    Text("Меньше порог — больше склеек найдётся, но резкое движение может посчитаться склейкой и дёрнуться. Найденные склейки теста есть в журнале.")
+                }
+
+                Section {
                     Toggle("Битрейт автоматически", isOn: $model.autoBitrate)
-                    if !model.autoBitrate {
+                    if model.autoBitrate {
+                        Picker("Качество файла", selection: $model.bitrateQuality) {
+                            Text("Высокое").tag(1.0)
+                            Text("Среднее").tag(0.5)
+                            Text("Компактное").tag(0.25)
+                        }
+                    } else {
                         slider("Битрейт", "\(Int(model.megabits)) Мбит/с", $model.megabits, 5...200, 5)
                     }
                 } header: { Text("Файл") } footer: {
-                    Text("Автоматически — высокое качество: около 37 Мбит/с для 1080p и 149 Мбит/с для 4K при 120 fps.")
+                    Text("При 120 fps высокое качество — около 37 Мбит/с для 1080p и 149 Мбит/с для 4K. Среднее вдвое меньше, компактное вчетверо.")
                 }
 
                 Section {
                     slider("Перезапуск движка", model.recycleEvery == 0 ? "только при нехватке" : "каждые \(Int(model.recycleEvery)) кадров",
                            $model.recycleEvery, 0...6000, 300)
+                    slider("Сегмент фильма", "\(Int(model.segmentMinutes)) мин", $model.segmentMinutes, 1...10, 1)
                     Toggle("Не гасить экран", isOn: $model.keepAwake)
                 } header: { Text("Работа") } footer: {
-                    Text("Перезапуск должен возвращать память, которую накапливает движок Apple. Помогает ли он на вашем iPhone, видно в журнале.")
+                    Text("Перезапуск возвращает память, которую накапливает движок Apple. После каждого сегмента прогресс сохраняется; при вылете теряется только текущий.")
                 }
 
                 Section {

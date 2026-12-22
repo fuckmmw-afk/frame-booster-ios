@@ -17,6 +17,8 @@ struct RootView: View {
                 case .ready:
                     if let source = model.source { SourceScreen(source: source, pick: { sheet = $0 }).id(source.url) }
                 case .processing: ProcessingScreen()
+                case .film: FilmScreen()
+                case .unfinished(let job): UnfinishedScreen(job: job)
                 case .done(let result):
                     if let source = model.source { ResultScreen(source: source, result: result) }
                 }

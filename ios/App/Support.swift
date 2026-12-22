@@ -9,10 +9,17 @@ struct AppError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-/// Рабочие файлы: копия исходника и результат. Живут в Caches до следующего запуска.
+/// Рабочие файлы: исходник, сегменты и результат. Лежат в Application Support, откуда iOS сама ничего не удаляет.
 enum WorkFiles {
-    static let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("Work", isDirectory: true)
+    static let folder: URL = {
+        var url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Work", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+        return url
+    }()
 
     static func new(name: String) throws -> URL {
         let dir = folder.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -20,12 +27,22 @@ enum WorkFiles {
         return dir.appendingPathComponent(name)
     }
 
+    /// Удаляет файл вместе с его личной папкой.
     static func remove(_ url: URL?) {
         guard let url, url.path.hasPrefix(folder.path) else { return }
         try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
     }
 
-    static func removeAll() { try? FileManager.default.removeItem(at: folder) }
+    static func removeAll(except kept: Set<String> = []) {
+        for item in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where !kept.contains(item) {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(item))
+        }
+    }
+
+    static var freeSpace: Int {
+        let values = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        return Int(values?.volumeAvailableCapacityForImportantUsage ?? 0)
+    }
 }
 
 enum Memory {
@@ -99,7 +116,7 @@ final class RunLog: @unchecked Sendable {
         let time = Date().formatted(.dateTime.hour().minute().second())
         lock.lock(); defer { lock.unlock() }
         lines.append("\(time)  \(text)")
-        if lines.count > 600 { lines.removeFirst(lines.count - 600) }
+        if lines.count > 1500 { lines.removeFirst(lines.count - 1500) }
         UserDefaults.standard.set(lines, forKey: key)
     }
     var text: String { lock.lock(); defer { lock.unlock() }; return lines.joined(separator: "\n") }

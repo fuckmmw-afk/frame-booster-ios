@@ -2,7 +2,7 @@ import AVFoundation
 import SmoothCore
 
 // Исходник: 25 fps, 4 с, яркость растёт на 2 за кадр, звуковой сигнал начинается ровно на 2,0 с.
-func makeSource(_ url: URL) async throws {
+func makeSource(_ url: URL, luma: @escaping @Sendable (Int) -> Double = { 30 + 2 * Double($0) }) async throws {
     let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
     let video = AVAssetWriterInput(mediaType: .video, outputSettings: [
         AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 640, AVVideoHeightKey: 368,
@@ -18,7 +18,7 @@ func makeSource(_ url: URL) async throws {
     let t = Thread {
         for i in 0..<100 {
             while !video.isReadyForMoreMediaData { usleep(500) }
-            adaptor.append(try! flat(640, 368, 30 + 2 * Double(i)), withPresentationTime: CMTime(value: CMTimeValue(i * 512), timescale: 12800))
+            adaptor.append(try! flat(640, 368, luma(i)), withPresentationTime: CMTime(value: CMTimeValue(i * 512), timescale: 12800))
         }
         video.markAsFinished()
     }
@@ -50,7 +50,7 @@ var failures = 0
 func check(_ ok: Bool, _ text: String) { print(ok ? "ok  " : "FAIL", text); if !ok { failures += 1 } }
 
 // Сторож от зависаний конвейера.
-Thread.detachNewThread { sleep(150); print("FAIL зависание"); exit(2) }
+Thread.detachNewThread { sleep(240); print("FAIL зависание"); exit(2) }
 
 let source = try WorkFiles.new(name: "source.mov")
 try await makeSource(source)
@@ -114,5 +114,126 @@ do { _ = try await converter.run(); check(false, "отмена") } catch {
     check(error is CancellationError, "отмена без зависания: \(error)")
     check(!FileManager.default.fileExists(atPath: out.path), "недописанный файл удалён")
 }
+
+// MARK: - Фильм сегментами
+
+func decodeAll(_ url: URL) async throws -> (lumas: [Double], exact: Bool) {
+    let asset = AVURLAsset(url: url)
+    let reader = try AVAssetReader(asset: asset)
+    let output = AVAssetReaderTrackOutput(track: try await asset.loadTracks(withMediaType: .video)[0],
+                                          outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange])
+    reader.add(output); reader.startReading()
+    var lumas: [Double] = [], exact = true
+    while let s = output.copyNextSampleBuffer() {
+        guard let image = CMSampleBufferGetImageBuffer(s) else { continue }
+        if CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(s), CMTime(value: CMTimeValue(lumas.count), timescale: 120)) != 0 { exact = false }
+        lumas.append(luma(image))
+    }
+    if reader.status == .failed { print("чтение:", reader.error!) }
+    return (lumas, exact)
+}
+
+func audioOnset(_ url: URL) async throws -> Double {
+    let asset = AVURLAsset(url: url)
+    guard let track = try await asset.loadTracks(withMediaType: .audio).first else { return -1 }
+    let reader = try AVAssetReader(asset: asset)
+    let pcm = AVAssetReaderTrackOutput(track: track, outputSettings: [AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 16,
+        AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false])
+    reader.add(pcm); reader.startReading()
+    while let s = pcm.copyNextSampleBuffer() {
+        guard let block = CMSampleBufferGetDataBuffer(s) else { continue }
+        var data = [Int16](repeating: 0, count: CMBlockBufferGetDataLength(block) / 2)
+        CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: data.count * 2, destination: &data)
+        if let i = data.firstIndex(where: { abs(Int($0)) > 6000 }) { return CMSampleBufferGetPresentationTimeStamp(s).seconds + Double(i) / 48_000 }
+    }
+    return -1
+}
+
+/// Окружение-заглушка: может прервать заданный сегмент раньше срока или остановить весь фильм.
+final class TestEnvironment: FilmEnvironment, @unchecked Sendable {
+    var started = 0
+    var onStart: ((Int, ClipConverter) -> Void)?
+    func waitUntilAllowed() async throws {}
+    func segmentStarted(_ converter: ClipConverter) { started += 1; onStart?(started, converter) }
+    func segmentEnded() {}
+    func isInterruption(_ error: Error) -> Bool { error.localizedDescription.contains("фон") }
+}
+
+func filmJob(_ source: URL, frames: Int, options: ConvertOptions = ConvertOptions()) -> FilmJob {
+    FilmJob(sourceFile: FilmJob.relative(source), sourceName: "source.mov", folder: "Film-" + UUID().uuidString, options: options,
+            segmentFrames: frames, totalFrames: 480)
+}
+
+do {
+    // Сегменты по 77 кадров не совпадают с исходными кадрами. Сегмент 2 закрываем досрочно, на 4-м «закрываем приложение».
+    let job = filmJob(source, frames: 77)
+    try job.save()
+    let env = TestEnvironment()
+    let first = FilmRunner(job: job, source: video, environment: env, onStatus: { _ in })
+    env.onStart = { n, converter in
+        if n == 2 { converter.finishEarly() }
+        if n == 4 { first.stop() }
+    }
+    do { _ = try await first.run(); check(false, "фильм: остановка") } catch { check(error is CancellationError, "фильм: остановлен, \(error)") }
+    var saved = FilmJob.load()!
+    check(saved.framesDone > 100 && saved.framesDone < 480 && !saved.reachedEnd, "фильм: сохранено \(saved.framesDone) кадров, сегментов \(saved.segments.count)")
+
+    // Повреждённый хвост: последний сегмент пропал с диска.
+    try FileManager.default.removeItem(at: saved.url(saved.segments.last!))
+    let before = saved.segments.count
+    FilmJob.cleanUp()
+    saved = FilmJob.load()!
+    check(saved.segments.count == before - 1, "фильм: пропавший сегмент будет сделан заново")
+
+    let result = try await FilmRunner(job: saved, source: video, environment: TestEnvironment(), onStatus: { _ in }).run()
+    let film = try await decodeAll(result.url)
+    check(result.frames == 480 && film.lumas.count == 480, "фильм: кадров \(result.frames), в файле \(film.lumas.count), ждали 480")
+    check(film.exact, "фильм: метки ровно k/120 через все швы")
+    let worst = film.lumas.enumerated().map { abs($1 - (30 + 2 * min(Double($0) * 25 / 120, 99))) }.max() ?? 99
+    check(worst <= 2.5, "фильм: кадры на местах, отклонение \(worst)")
+    let onset = try await audioOnset(result.url)
+    check(abs(onset - 2) < 0.015, "фильм: сигнал на \(onset) с, ждали 2,0")
+    check(FilmJob.load()?.result != nil, "фильм: результат переживает перезапуск")
+    FilmJob.delete()
+
+    // Тот же ролик одним сегментом и с уменьшением кадра.
+    let small = try await FilmRunner(job: filmJob(source, frames: 100_000, options: ConvertOptions(shortSide: 240)), source: video,
+                                     environment: TestEnvironment(), onStatus: { _ in }).run()
+    let track = try await AVURLAsset(url: small.url).loadTracks(withMediaType: .video)[0]
+    let size = try await track.load(.naturalSize)
+    check(small.frames == 480 && size.height == 240, "уменьшение: \(size), кадров \(small.frames)")
+    FilmJob.delete()
+}
+
+do {
+    // Склейка ровно посередине: ни одного смешанного кадра быть не должно.
+    let cutURL = try WorkFiles.new(name: "cut.mov")
+    try await makeSource(cutURL) { $0 < 50 ? 40 : 200 }
+    let cutVideo = try await SourceVideo.load(url: cutURL, name: "cut.mov")
+    for detect in [true, false] {
+        let out = try WorkFiles.new(name: "cut-out.mov")
+        let r = try await ClipConverter(source: cutVideo, start: 0, length: 4, options: ConvertOptions(detectCuts: detect), output: out, onProgress: { _ in }).run()
+        let lumas = try await decodeAll(out).lumas
+        let mixed = lumas.filter { $0 > 50 && $0 < 190 }.count
+        check(r.cuts == (detect ? 1 : 0) && (detect ? mixed == 0 : mixed > 0), "склейка: детект \(detect), найдено \(r.cuts), смешанных кадров \(mixed)")
+    }
+}
+
+do {
+    // Нагрев: критический держит, горячий замедляет, пауза отпускается.
+    let control = WorkControl()
+    let heat = Thermal()
+    control.thermalState = { heat.value }
+    heat.value = .critical
+    Thread.detachNewThread { usleep(300_000); heat.value = .serious; usleep(700_000); heat.value = .nominal }
+    let began = Date()
+    let passed = control.gate(lastWork: 0.1, leave: { false })
+    let waited = Date().timeIntervalSince(began)
+    check(passed && waited > 0.9 && waited < 3, String(format: "нагрев: ждал %.1f с и продолжил", waited))
+    control.isPaused = true
+    check(!control.gate(lastWork: 0, leave: { control.state == .paused }), "пауза: можно выйти")
+}
+final class Thermal: @unchecked Sendable { var value = ProcessInfo.ThermalState.nominal }
+
 print(failures == 0 ? "PIPELINE OK" : "PIPELINE FAILED \(failures)")
 exit(failures == 0 ? 0 : 1)

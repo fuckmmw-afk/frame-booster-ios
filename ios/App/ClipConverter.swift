@@ -2,13 +2,29 @@ import AVFoundation
 import SmoothCore
 import VideoToolbox
 
-struct ConvertOptions {
+struct ConvertOptions: Codable, Equatable {
     var fps = 120
     var quality = true
-    /// бит/с; nil — рассчитать по размеру кадра.
+    /// бит/с; nil — рассчитать по размеру кадра и `bitrateQuality`.
     var bitrate: Int?
+    var bitrateQuality = 1.0
+    /// Короткая сторона кадра при обработке; nil — как в исходнике.
+    var shortSide: Int?
+    var detectCuts = true
+    var cutThreshold = 0.45
     /// Через сколько созданных кадров перезапускать сессию движка; 0 — только при нехватке памяти.
     var recycleEvery = 1200
+}
+
+/// Какой кусок выходной сетки сделать.
+struct ClipPlan {
+    /// Метка первого кадра всего ролика; nil — взять первый прочитанный кадр.
+    var origin: CMTime?
+    var firstIndex: Int64 = 0
+    /// Первый слот, который уже НЕ нужен; nil — до конца диапазона.
+    var endIndex: Int64?
+    /// Сегмент фильма: без звука и без B-кадров, чтобы склеиваться без перекодирования.
+    var isSegment = false
 }
 
 struct ConvertProgress {
@@ -30,6 +46,11 @@ struct ConvertResult {
     let elapsed: Double
     let peakMemory: Int
     let fileSize: Int
+    var origin = CMTime.zero
+    /// Исходник дочитан до конца.
+    var reachedEnd = true
+    var cuts = 0
+    var millisecondsPerPair = 0.0
 }
 
 /// Обрабатывает отрезок видео: декодер → движок → кодировщик, каждый в своём потоке.
@@ -39,14 +60,22 @@ final class ClipConverter: @unchecked Sendable {
     private let options: ConvertOptions
     private let output: URL
     private let onProgress: @Sendable (ConvertProgress) -> Void
+    private let plan: ClipPlan
+    private let control: WorkControl
+    private let size: (width: Int, height: Int)
 
     private let lock = NSLock()
     private var failure: Error?
     private var stopped = false
     private var sessionOrigin: CMTime?
     private var cancelQueues: (() -> Void)?
+    private var closeEarly = false
+    // Пишет только поток движка, читаются после его завершения.
+    private var reachedEnd = false
+    private var cuts = 0
 
     init(source: SourceVideo, start: Double, length: Double, options: ConvertOptions, output: URL,
+         plan: ClipPlan = ClipPlan(), control: WorkControl = WorkControl(),
          onProgress: @escaping @Sendable (ConvertProgress) -> Void) {
         self.source = source
         let begin = max(0, min(start, source.duration - 1))
@@ -54,10 +83,17 @@ final class ClipConverter: @unchecked Sendable {
                             duration: CMTime(seconds: min(length, source.duration - begin), preferredTimescale: 90_000))
         self.options = options
         self.output = output
+        self.plan = plan
+        self.control = control
+        size = processingSize(width: source.width, height: source.height, shortSide: options.shortSide)
         self.onProgress = onProgress
     }
 
     func cancel() { fail(CancellationError()) }
+
+    /// Закончить на ближайшем кадре и закрыть файл: сделанное сохранится.
+    func finishEarly() { lock.withLock { closeEarly = true } }
+    private var wantsEarlyFinish: Bool { lock.withLock { closeEarly } }
 
     private func fail(_ error: Error) {
         lock.lock()
@@ -83,11 +119,15 @@ final class ClipConverter: @unchecked Sendable {
         let audioTracks = try await asset.loadTracks(withMediaType: .audio)
         let metadata = (try? await asset.load(.metadata)) ?? []
 
-        let plan = PipelinePlan(width: source.width, height: source.height, tenBit: source.tenBit, availableBytes: Memory.available)
-        log.add("── \(source.name): \(source.codec) \(source.width)×\(source.height), \(String(format: "%.3f", source.fps)) → \(options.fps) fps, \(source.tenBit ? "10" : "8") бит\(source.hdr ? " HDR" : ""), \(options.quality ? "качество" : "быстро")")
-        log.add("Отрезок \(range.start.seconds.clock) + \(Int(range.duration.seconds)) с; очереди \(plan.sourceFrames)/\(plan.outputFrames) кадров; доступно памяти \(Memory.available.megabytes); нагрев: \(ProcessInfo.processInfo.thermalState.title)")
-        let engine = try FrameEngine(width: source.width, height: source.height, tenBit: source.tenBit,
+        if !plan.isSegment {
+            log.add("── \(source.name): \(source.codec) \(source.width)×\(source.height)\(size.height == source.height ? "" : " → \(size.width)×\(size.height)"), \(String(format: "%.3f", source.fps)) → \(options.fps) fps, \(source.tenBit ? "10" : "8") бит\(source.hdr ? " HDR" : ""), \(options.quality ? "качество" : "быстро")")
+        }
+        let engine = try FrameEngine(width: size.width, height: size.height, tenBit: source.tenBit,
                                      quality: options.quality, recycleEvery: options.recycleEvery)
+        let queues = PipelinePlan(bytesPerFrame: engine.bytesPerFrame, availableBytes: Memory.available)
+        if !plan.isSegment {
+            log.add("Отрезок \(range.start.seconds.clock) + \(Int(range.duration.seconds)) с; очереди \(queues.sourceFrames)/\(queues.outputFrames) кадров по \(engine.bytesPerFrame.megabytes); доступно памяти \(Memory.available.megabytes); нагрев: \(ProcessInfo.processInfo.thermalState.title)")
+        }
 
         // Декодер. Аудио читается отдельным ридером, чтобы дорожки не блокировали друг друга.
         let reader = try AVAssetReader(asset: asset)
@@ -103,7 +143,7 @@ final class ClipConverter: @unchecked Sendable {
 
         // Кодировщик.
         let writer = try AVAssetWriter(outputURL: output, fileType: .mov)
-        writer.metadata = metadata + [Self.fullFrameRateItem()]
+        if !plan.isSegment { writer.metadata = metadata + [Self.fullFrameRateItem()] }
         let timescale = FrameGrid.outputTimescale(fps: options.fps)
         writer.movieTimeScale = timescale
         let videoIn = try makeVideoInput(writer: writer, format: formats.first, engineFormat: engine.pixelFormat)
@@ -111,7 +151,7 @@ final class ClipConverter: @unchecked Sendable {
         videoIn.mediaTimeScale = timescale
         writer.add(videoIn)
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: videoIn, sourcePixelBufferAttributes: nil)
-        let (audioReader, audioPairs) = try await makeAudio(asset: asset, tracks: audioTracks, writer: writer)
+        let (audioReader, audioPairs) = try await makeAudio(asset: asset, tracks: plan.isSegment ? [] : audioTracks, writer: writer)
 
         guard reader.startReading() else { throw AppError("Декодер не запустился: \(reader.error.map(FrameEngine.describe) ?? "неизвестная ошибка")") }
         if let audioReader, !audioReader.startReading() {
@@ -119,8 +159,8 @@ final class ClipConverter: @unchecked Sendable {
         }
         guard writer.startWriting() else { throw AppError("Кодировщик не запустился: \(writer.error.map(FrameEngine.describe) ?? "неизвестная ошибка")") }
 
-        let decoded = BoundedQueue<SourceFrame>(capacity: plan.sourceFrames)
-        let ready = BoundedQueue<(CVPixelBuffer, Int64)>(capacity: plan.outputFrames)
+        let decoded = BoundedQueue<SourceFrame>(capacity: queues.sourceFrames)
+        let ready = BoundedQueue<(CVPixelBuffer, Int64)>(capacity: queues.outputFrames)
         let alreadyStopped = lock.withLock {
             cancelQueues = { decoded.cancel(); ready.cancel() }
             return stopped
@@ -140,26 +180,43 @@ final class ClipConverter: @unchecked Sendable {
         let error = lock.withLock { cancelQueues = nil; return failure }
         if let error {
             reader.cancelReading(); audioReader?.cancelReading(); writer.cancelWriting()
-            WorkFiles.remove(output)
+            discardOutput()
             log.add(error is CancellationError ? "Отменено" : "ОШИБКА: \(error.localizedDescription)")
             throw error
         }
-        guard let origin, stats.frames > 0 else { writer.cancelWriting(); throw AppError("В выбранном отрезке нет кадров.") }
-        writer.endSession(atSourceTime: origin + CMTime(value: CMTimeValue(stats.frames), timescale: CMTimeScale(options.fps)))
+        reader.cancelReading()
+        guard let origin, stats.frames > 0 else {
+            writer.cancelWriting()
+            discardOutput()
+            guard plan.isSegment else { throw AppError("В выбранном отрезке нет кадров.") }
+            return ConvertResult(url: output, sourceStart: 0, duration: 0, frames: 0, elapsed: 0, peakMemory: 0, fileSize: 0,
+                                 origin: origin ?? plan.origin ?? .zero, reachedEnd: reachedEnd)
+        }
+        writer.endSession(atSourceTime: slotTime(plan.firstIndex + Int64(stats.frames), origin))
         await writer.finishWriting()
         guard writer.status == .completed else {
-            WorkFiles.remove(output)
+            discardOutput()
             throw AppError("Файл не записался: \(writer.error.map(FrameEngine.describe) ?? "неизвестная ошибка")")
         }
 
         let elapsed = CACurrentMediaTime() - began
-        let size = (try? FileManager.default.attributesOfItem(atPath: output.path)[.size] as? Int) ?? 0
-        log.add(String(format: "Готово: %d кадров за %.1f с (%.1f к/с), файл %@", stats.frames, elapsed, Double(stats.frames) / elapsed, size.megabytes))
-        log.add(String(format: "Движок: %d пар, %.1f мс на пару, занят %.0f%% времени; перезапусков %d", engine.pairs,
-                       engine.busySeconds / Double(max(engine.pairs, 1)) * 1000, engine.busySeconds / elapsed * 100, engine.recycles))
-        log.add("Пик памяти \(stats.peak.megabytes); нагрев: \(ProcessInfo.processInfo.thermalState.title)")
+        let fileSize = (try? FileManager.default.attributesOfItem(atPath: output.path)[.size] as? Int) ?? 0
+        let perPair = engine.busySeconds / Double(max(engine.pairs, 1)) * 1000
+        if !plan.isSegment {
+            log.add(String(format: "Готово: %d кадров за %.1f с (%.1f к/с), файл %@", stats.frames, elapsed, Double(stats.frames) / elapsed, fileSize.megabytes))
+            log.add(String(format: "Движок: %d пар, %.1f мс на пару, занят %.0f%% времени; перезапусков %d; склеек %d", engine.pairs,
+                           perPair, engine.busySeconds / elapsed * 100, engine.recycles, cuts))
+            log.add("Пик памяти \(stats.peak.megabytes); нагрев: \(ProcessInfo.processInfo.thermalState.title)")
+        }
         return ConvertResult(url: output, sourceStart: origin.seconds, duration: Double(stats.frames) / Double(options.fps),
-                             frames: stats.frames, elapsed: elapsed, peakMemory: stats.peak, fileSize: size)
+                             frames: stats.frames, elapsed: elapsed, peakMemory: stats.peak, fileSize: fileSize,
+                             origin: origin, reachedEnd: reachedEnd, cuts: cuts, millisecondsPerPair: perPair)
+    }
+
+    private func discardOutput() { try? FileManager.default.removeItem(at: output) }
+
+    private func slotTime(_ index: Int64, _ origin: CMTime) -> CMTime {
+        origin + CMTime(value: index, timescale: CMTimeScale(options.fps))
     }
 
     private func spawn(_ name: String, _ group: DispatchGroup, _ work: @escaping () throws -> Void) {
@@ -178,7 +235,7 @@ final class ClipConverter: @unchecked Sendable {
 
     private func decode(_ reader: AVAssetReader, _ out: AVAssetReaderTrackOutput, _ engine: FrameEngine,
                         into queue: BoundedQueue<SourceFrame>) throws {
-        var timescale: Int32?
+        var timescale = plan.origin?.timescale
         var more = true
         while more && !isStopped {
             more = try autoreleasepool {
@@ -189,7 +246,8 @@ final class ClipConverter: @unchecked Sendable {
                 if let timescale, time.timescale != timescale {
                     time = CMTimeConvertScale(time, timescale: timescale, method: .roundHalfAwayFromZero)
                 } else if timescale == nil { timescale = time.timescale }
-                return queue.push(SourceFrame(buffer: try engine.prepare(image), time: time))
+                let signature = options.detectCuts ? Self.signature(of: image) : nil
+                return queue.push(SourceFrame(buffer: try engine.prepare(image), time: time, signature: signature))
             }
         }
         if reader.status == .failed, !isStopped {
@@ -200,30 +258,55 @@ final class ClipConverter: @unchecked Sendable {
 
     private func interpolate(_ engine: FrameEngine, from queue: BoundedQueue<SourceFrame>,
                              into ready: BoundedQueue<(CVPixelBuffer, Int64)>) throws {
-        guard var a = queue.pop() else { ready.finish(); return }
-        var grid = FrameGrid(fps: options.fps)
-        grid.begin(at: a.time.value, timescale: a.time.timescale)
-        let origin = a.time
+        guard var a = queue.pop() else {
+            if !isStopped { reachedEnd = true }
+            ready.finish()
+            return
+        }
+        let origin = plan.origin ?? a.time
         self.origin = origin
-        let fps = CMTimeScale(options.fps)
+        let last = plan.endIndex ?? .max
+        var grid = FrameGrid(fps: options.fps)
+        grid.begin(at: a.time.value, timescale: a.time.timescale, origin: origin.value, firstIndex: plan.firstIndex)
         var lastGap = CMTime(seconds: 1 / max(source.fps, 1), preferredTimescale: a.time.timescale)
+        var lastWork = 0.0
 
         while let b = queue.pop() {
+            guard control.gate(lastWork: lastWork, leave: { self.isStopped || self.wantsEarlyFinish }) else {
+                // Просили закончить раньше: всё сделанное до этой пары останется в файле.
+                queue.cancel()
+                ready.finish()
+                return
+            }
             let keepGoing: Bool = try autoreleasepool {
-                guard let slots = grid.advance(to: b.time.value) else { return true }
+                guard let slots = grid.advance(to: b.time.value)?.filter({ $0.index < last }) else { return true }
+                defer { lastGap = b.time - a.time; a = b }
+                guard !slots.isEmpty else { return true }   // запас перед началом сегмента
                 let gap = b.time - a.time
                 // Большая дыра в метках — это пауза в записи, а не движение: держим кадр A.
-                let hold = gap.seconds > max(0.25, 4 / max(source.fps, 1))
+                var hold = gap.seconds > max(0.25, 4 / max(source.fps, 1))
+                if !hold, let before = a.signature, let after = b.signature {
+                    let difference = before.difference(to: after)
+                    if difference > options.cutThreshold {
+                        hold = true
+                        cuts += 1
+                        if !plan.isSegment, cuts <= 40 {
+                            RunLog.shared.add(String(format: "Склейка на %@ (разница %.2f)", b.time.seconds.clock, difference))
+                        }
+                    }
+                }
                 var phases: [Float] = [], times: [CMTime] = []
                 if !hold {
                     for slot in slots {
                         if case .blend(let phase) = slot.content {
                             phases.append(phase)
-                            times.append(origin + CMTime(value: slot.index, timescale: fps))
+                            times.append(slotTime(slot.index, origin))
                         }
                     }
                 }
+                let began = CACurrentMediaTime()
                 let made = phases.isEmpty ? [] : try engine.interpolate(a, b, phases: phases, times: times)
+                lastWork = CACurrentMediaTime() - began
                 var used = 0
                 for slot in slots {
                     let buffer: CVPixelBuffer
@@ -235,19 +318,40 @@ final class ClipConverter: @unchecked Sendable {
                     }
                     guard ready.push((buffer, slot.index)) else { return false }
                 }
-                a = b
-                lastGap = gap
                 return true
             }
             if !keepGoing { return }
+            if grid.nextIndex >= last {
+                queue.cancel()
+                ready.finish()
+                return
+            }
         }
+        if isStopped { return }
         // Последний исходный кадр держится свою обычную длительность, но не дольше выбранного отрезка.
         let end = min(a.time + lastGap, max(range.end, a.time))
         let endValue = CMTimeConvertScale(end, timescale: a.time.timescale, method: .roundHalfAwayFromZero).value
+        reachedEnd = true
         for slot in grid.finish(end: endValue) {
+            guard slot.index < last else { reachedEnd = false; break }
             guard ready.push((a.buffer, slot.index)) else { return }
         }
         ready.finish()
+    }
+
+    /// Отпечаток яркости прямо из декодированного кадра (8 или 10 бит, плоскость Y).
+    private static func signature(of image: CVPixelBuffer) -> FrameSignature? {
+        guard CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddressOfPlane(image, 0) else { return nil }
+        let row = CVPixelBufferGetBytesPerRowOfPlane(image, 0)
+        let width = CVPixelBufferGetWidthOfPlane(image, 0), height = CVPixelBufferGetHeightOfPlane(image, 0)
+        if CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange {
+            return FrameSignature(width: width, height: height) { x, y in
+                Int(base.load(fromByteOffset: y * row + x * 2, as: UInt16.self) >> 8)
+            }
+        }
+        return FrameSignature(width: width, height: height) { x, y in Int(base.load(fromByteOffset: y * row + x, as: UInt8.self)) }
     }
 
     private func encode(_ writer: AVAssetWriter, _ input: AVAssetWriterInput, _ adaptor: AVAssetWriterInputPixelBufferAdaptor,
@@ -256,12 +360,12 @@ final class ClipConverter: @unchecked Sendable {
         while let (buffer, index) = queue.pop() {
             guard let origin else { throw AppError("Нет начальной метки времени.") }
             if !started {
-                writer.startSession(atSourceTime: origin)
+                writer.startSession(atSourceTime: slotTime(plan.firstIndex, origin))
                 started = true
                 audioMayStart.signal()
             }
             guard try waitUntilReady(input, writer) else { return }
-            let time = origin + CMTime(value: index, timescale: CMTimeScale(options.fps))
+            let time = slotTime(index, origin)
             try autoreleasepool {
                 guard adaptor.append(buffer, withPresentationTime: time) else {
                     throw AppError("Кодировщик не принял кадр: \(writer.error.map(FrameEngine.describe) ?? "неизвестная ошибка")")
@@ -307,16 +411,17 @@ final class ClipConverter: @unchecked Sendable {
     // MARK: - Настройка дорожек
 
     private func makeVideoInput(writer: AVAssetWriter, format: CMFormatDescription?, engineFormat: OSType) throws -> AVAssetWriterInput {
-        let bitrate = options.bitrate ?? automaticBitrate(width: source.width, height: source.height, fps: options.fps)
+        let bitrate = options.bitrate ?? automaticBitrate(width: size.width, height: size.height, fps: options.fps, quality: options.bitrateQuality)
         let tenBit = source.tenBit
         var settings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.hevc,
-            AVVideoWidthKey: source.width,
-            AVVideoHeightKey: source.height,
+            AVVideoWidthKey: size.width,
+            AVVideoHeightKey: size.height,
             AVVideoCompressionPropertiesKey: [
                 AVVideoAverageBitRateKey: bitrate,
                 AVVideoExpectedSourceFrameRateKey: options.fps,
                 AVVideoMaxKeyFrameIntervalDurationKey: 2,
+                AVVideoAllowFrameReorderingKey: !plan.isSegment,
                 AVVideoProfileLevelKey: (tenBit ? kVTProfileLevel_HEVC_Main10_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel) as String,
             ] as [String: Any],
         ]
@@ -336,9 +441,9 @@ final class ClipConverter: @unchecked Sendable {
             addIfAccepted(AVVideoPixelAspectRatioKey, [AVVideoPixelAspectRatioHorizontalSpacingKey: h, AVVideoPixelAspectRatioVerticalSpacingKey: v])
         }
         guard writer.canApply(outputSettings: settings, forMediaType: .video) else {
-            throw AppError("Кодировщик HEVC не принял \(source.width)×\(source.height) при \(options.fps) fps.")
+            throw AppError("Кодировщик HEVC не принял \(size.width)×\(size.height) при \(options.fps) fps.")
         }
-        RunLog.shared.add("HEVC \(tenBit ? "Main10" : "Main"), \(bitrate / 1_000_000) Мбит/с")
+        if !plan.isSegment { RunLog.shared.add("HEVC \(tenBit ? "Main10" : "Main"), \(bitrate / 1_000_000) Мбит/с") }
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         input.expectsMediaDataInRealTime = false
         guard writer.canAdd(input) else { throw AppError("Не удалось создать видеодорожку.") }
@@ -372,7 +477,7 @@ final class ClipConverter: @unchecked Sendable {
     }
 
     /// Без этой метки «Фото» проигрывает 120 fps как замедленную съёмку.
-    private static func fullFrameRateItem() -> AVMetadataItem {
+    static func fullFrameRateItem() -> AVMetadataItem {
         let item = AVMutableMetadataItem()
         item.keySpace = .quickTimeMetadata
         item.key = AVMetadataKey.quickTimeMetadataKeyFullFrameRatePlaybackIntent.rawValue as NSString

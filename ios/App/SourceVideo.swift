@@ -49,8 +49,9 @@ struct SourceVideo {
     }
 
     /// Причина, по которой движок Apple не возьмёт это видео, или nil.
-    func problem(targetFPS: Int) -> String? {
-        if let p = EngineSupport.problem(width: width, height: height) { return p }
+    func problem(targetFPS: Int, shortSide: Int?) -> String? {
+        let size = processingSize(width: width, height: height, shortSide: shortSide)
+        if let p = EngineSupport.problem(width: size.width, height: size.height) { return p }
         if fps >= Double(targetFPS) - 0.5 {
             return "В видео уже \(fps.formatted(.number.precision(.fractionLength(0...2)))) fps. Выберите частоту выше."
         }
@@ -70,6 +71,12 @@ enum EngineSupport {
         }
         if let m = minimum, width < Int(m.width) || height < Int(m.height) {
             return "Кадр \(width)×\(height) меньше минимума движка \(m.width)×\(m.height)."
+        }
+        // iOS 27 пределов не сообщает, поэтому последнее слово за самой конфигурацией.
+        if VTFrameRateConversionConfiguration(frameWidth: width, frameHeight: height, usePrecomputedFlow: false,
+                                              qualityPrioritization: .quality,
+                                              revision: VTFrameRateConversionConfiguration.defaultRevision) == nil {
+            return "Движок Apple не принимает кадр \(width)×\(height). Выберите меньший размер обработки."
         }
         return nil
     }

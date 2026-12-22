@@ -1,11 +1,13 @@
 import AVFoundation
+import SmoothCore
 import VideoToolbox
 
-struct SourceFrame { let buffer: CVPixelBuffer; let time: CMTime }
+struct SourceFrame { let buffer: CVPixelBuffer; let time: CMTime; var signature: FrameSignature? }
 
 /// Подмена движка Apple: кадр залит яркостью, линейно взвешенной по фазе.
 final class FrameEngine {
     let pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+    var bytesPerFrame: Int { width * height * 3 / 2 }
     private let width: Int, height: Int
     private(set) var pairs = 0, busySeconds = 0.0, recycles = 0
     init(width: Int, height: Int, tenBit: Bool, quality: Bool, recycleEvery: Int) throws { self.width = width; self.height = height }

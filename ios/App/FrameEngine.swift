@@ -1,9 +1,11 @@
 import AVFoundation
+import SmoothCore
 import VideoToolbox
 
 struct SourceFrame {
     let buffer: CVPixelBuffer
     let time: CMTime
+    var signature: FrameSignature?
 }
 
 /// Обёртка над VTFrameProcessor: сессия, пулы кадров, перезапуск сессии и учёт памяти.
@@ -18,6 +20,10 @@ final class FrameEngine {
     private let recycleEvery: Int
     private var sinceRecycle = 0
     private var lastNext: CMTime?
+
+    /// Память одного кадра в формате движка.
+    var bytesPerFrame: Int { frameBytes }
+    private let frameBytes: Int
 
     private(set) var pairs = 0
     private(set) var busySeconds = 0.0
@@ -48,6 +54,7 @@ final class FrameEngine {
 
         sourcePool = try Self.pool(config.sourcePixelBufferAttributes, width, height, format)
         outputPool = try Self.pool(config.destinationPixelBufferAttributes, width, height, format)
+        frameBytes = CVPixelBufferGetDataSize(try Self.buffer(outputPool))
         var session: VTPixelTransferSession?
         guard VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &session) == noErr, let session
         else { throw AppError("Не удалось создать конвертер кадров.") }

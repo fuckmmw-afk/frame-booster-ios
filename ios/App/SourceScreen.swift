@@ -7,6 +7,7 @@ struct SourceScreen: View {
     let pick: (RootView.Sheet) -> Void
     @State private var player: AVPlayer
     @State private var custom = false
+    @State private var confirmFilm = false
 
     init(source: SourceVideo, pick: @escaping (RootView.Sheet) -> Void) {
         self.source = source
@@ -69,6 +70,24 @@ struct SourceScreen: View {
                     }
                 }
 
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Размер обработки")
+                    Picker("Размер обработки", selection: $model.shortSide) {
+                        Text("Исходный").tag(0)
+                        ForEach([1440, 1080, 720].filter { $0 < min(source.width, source.height) || $0 == model.shortSide }, id: \.self) { Text("\($0)p").tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Всё видео").font(.headline)
+                    Text(forecast).font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                    if tight {
+                        Label("Места может не хватить: свободно \(WorkFiles.freeSpace.megabytes). Уменьшите размер или битрейт.", systemImage: "exclamationmark.triangle")
+                            .font(.subheadline).foregroundStyle(.orange)
+                    }
+                }
+
                 if let problem = model.problem {
                     Label(problem, systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(.orange)
                 }
@@ -78,14 +97,24 @@ struct SourceScreen: View {
             .padding(20)
         }
         .safeAreaInset(edge: .bottom) {
-            Button { model.runTest() } label: {
-                Text("Тест \(Int(min(model.testLength, source.duration).rounded())) секунд")
-                    .font(.headline).foregroundStyle(.black).frame(maxWidth: .infinity)
+            HStack(spacing: 12) {
+                Button { model.runTest() } label: {
+                    Text("Тест \(Int(min(model.testLength, source.duration).rounded())) с").font(.headline).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+                Button { confirmFilm = true } label: {
+                    Text("Всё видео").font(.headline).foregroundStyle(.black).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
             }
-            .buttonStyle(.glassProminent)
             .controlSize(.extraLarge)
             .disabled(model.problem != nil)
             .padding(.horizontal, 20).padding(.bottom, 8)
+        }
+        .confirmationDialog("Обработать всё видео?", isPresented: $confirmFilm, titleVisibility: .visible) {
+            Button("Начать") { model.startFilm() }
+        } message: {
+            Text(forecast + "\n\nПоставьте iPhone на зарядку и снимите чехол. Работу можно прервать и продолжить в любой момент.")
         }
         .onAppear {
             custom = ![60, 90, 120].contains(model.fps)
@@ -98,6 +127,18 @@ struct SourceScreen: View {
     private func seek() {
         let slack = CMTime(value: 1, timescale: 10)
         player.seek(to: CMTime(seconds: model.startTime, preferredTimescale: 600), toleranceBefore: slack, toleranceAfter: slack)
+    }
+
+    private var tight: Bool { model.estimate.map { $0.bytes * 2 + 3_000_000_000 > WorkFiles.freeSpace } ?? false }
+
+    private var forecast: String {
+        guard let e = model.estimate else { return "" }
+        let time: String
+        if let seconds = e.seconds {
+            let value = Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated, maximumUnitCount: 2))
+            time = e.exact ? "Около \(value) без учёта пауз на нагрев" : "Грубо \(value), точнее скажет тест"
+        } else { time = "Время станет известно после теста" }
+        return "\(time). Файл около \(e.bytes.megabytes), на склейку временно нужно ещё столько же."
     }
 
     private var info: String {

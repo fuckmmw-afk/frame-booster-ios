@@ -39,10 +39,16 @@ public struct FrameGrid {
 
     /// Первый исходный кадр. Все следующие метки должны быть в том же timescale.
     public mutating func begin(at value: Int64, timescale: Int32) {
+        begin(at: value, timescale: timescale, origin: value, firstIndex: 0)
+    }
+
+    /// Продолжение с середины: сетка по-прежнему отсчитывается от `origin`, но выдаёт слоты с `firstIndex`.
+    /// Кадр `value` должен стоять не позже слота `firstIndex`.
+    public mutating func begin(at value: Int64, timescale: Int32, origin: Int64, firstIndex: Int64) {
         self.timescale = Int64(timescale)
-        origin = value
-        previous = 0
-        nextIndex = 0
+        self.origin = origin
+        previous = value - origin
+        nextIndex = firstIndex
     }
 
     /// Слоты в промежутке [A, B), где A — предыдущий кадр, B — кадр с меткой `value`.

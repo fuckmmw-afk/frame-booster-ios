@@ -26,7 +26,7 @@ struct ProcessingScreen: View {
             }
             .monospacedDigit()
             Spacer()
-            Text("Не сворачивайте приложение: работа в фоне появится в следующей версии.")
+            Text("Не сворачивайте приложение: короткий тест в фоне не идёт.")
                 .font(.footnote).foregroundStyle(.secondary)
             Button { model.cancel() } label: { Text("Остановить").frame(maxWidth: .infinity) }
                 .buttonStyle(.glass).controlSize(.extraLarge)
