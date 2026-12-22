@@ -20,7 +20,7 @@ struct SourceVideo {
 
     static func load(url: URL, name: String) async throws -> SourceVideo {
         // VP9 в iOS есть, но приложение должно включить его само.
-        VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_VP9)
+        if #available(iOS 26.2, *) { VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_VP9) }
         let asset = AVURLAsset(url: url)
         let tracks: [AVAssetTrack]
         do { tracks = try await asset.loadTracks(withMediaType: .video) } catch {
