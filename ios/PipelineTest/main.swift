@@ -189,7 +189,11 @@ do {
     let film = try await decodeAll(result.url)
     check(result.frames == 480 && film.lumas.count == 480, "фильм: кадров \(result.frames), в файле \(film.lumas.count), ждали 480")
     check(film.exact, "фильм: метки ровно k/120 через все швы")
-    let worst = film.lumas.enumerated().map { abs($1 - (30 + 2 * min(Double($0) * 25 / 120, 99))) }.max() ?? 99
+    var worst = 0.0
+    for (k, value) in film.lumas.enumerated() {
+        let position: Double = min(Double(k) * 25 / 120, 99)
+        worst = max(worst, abs(value - 30 - 2 * position))
+    }
     check(worst <= 2.5, "фильм: кадры на местах, отклонение \(worst)")
     let onset = try await audioOnset(result.url)
     check(abs(onset - 2) < 0.015, "фильм: сигнал на \(onset) с, ждали 2,0")
