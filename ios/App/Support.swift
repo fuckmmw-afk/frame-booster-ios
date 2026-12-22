@@ -1,5 +1,6 @@
 import Foundation
 import os
+import QuartzCore
 import SwiftUI
 
 struct AppError: LocalizedError {
@@ -29,7 +30,13 @@ enum WorkFiles {
 
 enum Memory {
     /// Сколько приложение ещё может занять, прежде чем iOS его закроет.
-    static var available: Int { Int(os_proc_available_memory()) }
+    static var available: Int {
+        #if os(macOS)
+        4_000_000_000   // только для PipelineTest
+        #else
+        Int(os_proc_available_memory())
+        #endif
+    }
 
     static var footprint: Int {
         var info = task_vm_info_data_t()

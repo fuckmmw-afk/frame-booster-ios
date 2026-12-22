@@ -121,10 +121,10 @@ final class ClipConverter: @unchecked Sendable {
 
         let decoded = BoundedQueue<SourceFrame>(capacity: plan.sourceFrames)
         let ready = BoundedQueue<(CVPixelBuffer, Int64)>(capacity: plan.outputFrames)
-        lock.lock()
-        cancelQueues = { decoded.cancel(); ready.cancel() }
-        let alreadyStopped = stopped
-        lock.unlock()
+        let alreadyStopped = lock.withLock {
+            cancelQueues = { decoded.cancel(); ready.cancel() }
+            return stopped
+        }
         if alreadyStopped { decoded.cancel(); ready.cancel() }
 
         let stats = Stats(total: Int((range.duration.seconds * Double(options.fps)).rounded(.up)), began: began)
@@ -137,7 +137,7 @@ final class ClipConverter: @unchecked Sendable {
         }
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in group.notify(queue: .global()) { c.resume() } }
 
-        lock.lock(); let error = failure; cancelQueues = nil; lock.unlock()
+        let error = lock.withLock { cancelQueues = nil; return failure }
         if let error {
             reader.cancelReading(); audioReader?.cancelReading(); writer.cancelWriting()
             WorkFiles.remove(output)

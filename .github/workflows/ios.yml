@@ -31,6 +31,9 @@ jobs:
       - name: Core tests
         run: swift test --package-path ios/Core
 
+      - name: Pipeline test (stub engine)
+        run: ios/PipelineTest/run.sh
+
       - name: Cache DerivedData
         uses: actions/cache@v4
         with:
