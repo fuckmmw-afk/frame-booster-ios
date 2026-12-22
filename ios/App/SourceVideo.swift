@@ -45,7 +45,7 @@ struct SourceVideo {
         let sub = CMFormatDescriptionGetMediaSubType(format)
         let codec = String([24, 16, 8, 0].map { Character(UnicodeScalar(UInt8((sub >> $0) & 0xff))) })
         let duration = try await asset.load(.duration).seconds
-        let detected = DetectedFrameRate(windows: Self.sampleTimes(track, duration: duration))
+        let detected = DetectedFrameRate(windows: await Self.sampleTimes(track, duration: duration))
         let shown = CGRect(origin: .zero, size: natural).applying(transform)
         return SourceVideo(
             url: url, name: name,
@@ -59,8 +59,8 @@ struct SourceVideo {
     }
 
     /// Метки кадров из начала, середины и ближе к концу. Курсор читает только таблицу кадров, поэтому это быстро.
-    private static func sampleTimes(_ track: AVAssetTrack, duration: Double) -> [[Double]] {
-        guard track.canProvideSampleCursors else { return [] }
+    private static func sampleTimes(_ track: AVAssetTrack, duration: Double) async -> [[Double]] {
+        guard (try? await track.load(.canProvideSampleCursors)) == true else { return [] }
         let starts = duration > 60 ? [0, duration * 0.4, duration * 0.8] : [0]
         return starts.compactMap { start in
             guard let cursor = track.makeSampleCursor(presentationTimeStamp: CMTime(seconds: start, preferredTimescale: 90_000)) else { return nil }
