@@ -43,6 +43,7 @@ struct RootView: View {
             case .settings: SettingsScreen()
             }
         }
+        .fullScreenCover(item: $model.player) { PlayerScreen(player: $0) }
         .alert("Не получилось", isPresented: Binding(get: { model.alert != nil }, set: { if !$0 { model.alert = nil } })) {
             Button("Понятно", role: .cancel) {}
         } message: { Text(model.alert ?? "") }

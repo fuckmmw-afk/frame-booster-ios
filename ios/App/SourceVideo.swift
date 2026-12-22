@@ -13,6 +13,8 @@ struct SourceVideo {
     let height: Int
     /// Размер на экране, с учётом поворота.
     let displaySize: CGSize
+    /// Поворот при показе, в радианах.
+    let rotation: CGFloat
     let tenBit: Bool
     let hdr: Bool
     let codec: String
@@ -44,6 +46,7 @@ struct SourceVideo {
             duration: try await asset.load(.duration).seconds,
             fps: Double(fps), width: Int(size.width), height: Int(size.height),
             displaySize: CGSize(width: abs(shown.width), height: abs(shown.height)),
+            rotation: atan2(transform.b, transform.a),
             tenBit: hdr || bits > 8, hdr: hdr, codec: codec,
             audioTracks: try await asset.loadTracks(withMediaType: .audio).count)
     }

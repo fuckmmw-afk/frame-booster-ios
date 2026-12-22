@@ -1,4 +1,5 @@
 import AVFoundation
+import SmoothCore
 
 struct FilmStatus {
     enum Stage { case frames, joining }
@@ -18,8 +19,9 @@ struct FilmStatus {
 
 /// Что фильму нужно знать об окружении. На iPhone это следит за фоном, в тестах — заглушка.
 protocol FilmEnvironment: AnyObject, Sendable {
-    /// Ждёт, пока работать разрешено (приложение на экране или iOS дала фоновое время).
-    func waitUntilAllowed() async throws
+    /// Ждёт, пока работать разрешено. Кадрам нужен экран, склейке хватает фонового времени.
+    func waitUntilAllowed(joining: Bool) async throws
+    func joiningStarted() async
     func segmentStarted(_ converter: ClipConverter)
     func segmentEnded()
     /// Ошибка вызвана уходом в фон, сегмент надо просто повторить.
@@ -32,17 +34,21 @@ final class FilmRunner: @unchecked Sendable {
     private let source: SourceVideo
     private let environment: FilmEnvironment
     private let onStatus: @Sendable (FilmStatus) -> Void
+    /// Готов новый сегмент или весь фильм.
+    private let onJob: @Sendable (FilmJob) -> Void
     let control = WorkControl()
 
     private let lock = NSLock()
     private var cancelled = false
     private var converter: ClipConverter?
 
-    init(job: FilmJob, source: SourceVideo, environment: FilmEnvironment, onStatus: @escaping @Sendable (FilmStatus) -> Void) {
+    init(job: FilmJob, source: SourceVideo, environment: FilmEnvironment, onStatus: @escaping @Sendable (FilmStatus) -> Void,
+         onJob: @escaping @Sendable (FilmJob) -> Void = { _ in }) {
         self.job = job
         self.source = source
         self.environment = environment
         self.onStatus = onStatus
+        self.onJob = onJob
     }
 
     /// Останавливает работу. Готовые сегменты остаются, текущий закрывается на сделанном кадре.
@@ -55,11 +61,13 @@ final class FilmRunner: @unchecked Sendable {
     func run() async throws -> ConvertResult {
         let log = RunLog.shared
         log.add("══ Фильм \(job.sourceName): \(job.segments.isEmpty ? "старт" : "продолжаю с \(Int(job.fraction * 100))%"), свободно \(WorkFiles.freeSpace.megabytes)")
+        let size = processingSize(width: source.width, height: source.height, shortSide: job.options.shortSide)
+        log.add("\(source.width)×\(source.height) → \(size.width)×\(size.height), \(String(format: "%.3f", source.fps)) → \(job.options.fps) fps, \(job.options.quality ? "качество" : "быстро")")
         try FileManager.default.createDirectory(at: job.folderURL, withIntermediateDirectories: true)
         var attempts = 0
         while !job.reachedEnd {
             if isCancelled { throw CancellationError() }
-            try await environment.waitUntilAllowed()
+            try await environment.waitUntilAllowed(joining: false)
             if isCancelled { throw CancellationError() }
             if WorkFiles.freeSpace < 3_000_000_000 {
                 throw AppError("На iPhone осталось меньше 3 ГБ. Освободите место и нажмите «Продолжить»: готовое не пропадёт.")
@@ -89,8 +97,8 @@ final class FilmRunner: @unchecked Sendable {
         let url = job.folderURL.appendingPathComponent(file)
         try? FileManager.default.removeItem(at: url)
 
-        // Декодер начинаем на две секунды раньше: нужен исходный кадр слева от первого слота.
-        let start = max(0, (job.origin?.seconds ?? 0) + Double(first) / Double(job.options.fps) - 2)
+        // Декодер начинаем на секунду раньше: нужен исходный кадр слева от первого слота.
+        let start = max(0, (job.origin?.seconds ?? 0) + Double(first) / Double(job.options.fps) - 1)
         let total = job.totalFrames
         let converter = ClipConverter(
             source: source, start: first == 0 ? 0 : start, length: .greatestFiniteMagnitude, options: job.options, output: url,
@@ -119,6 +127,7 @@ final class FilmRunner: @unchecked Sendable {
         job.cuts += result.cuts
         if job.reachedEnd { job.totalFrames = job.framesDone }
         try job.save()
+        onJob(job)
         if result.frames > 0 {
             RunLog.shared.add(String(format: "Сегмент %d: %d кадров за %.0f с (%.0f мс на пару), склеек %d, пик %@, %@, готово %.1f%%",
                                      number, result.frames, result.elapsed, result.millisecondsPerPair, result.cuts,
@@ -136,8 +145,9 @@ final class FilmRunner: @unchecked Sendable {
             throw AppError("Все кадры готовы, но для склейки нужно ещё \((used + 1_000_000_000).megabytes), а свободно \(WorkFiles.freeSpace.megabytes). Освободите место и нажмите «Продолжить».")
         }
         var attempts = 0
+        await environment.joiningStarted()
         while true {
-            try await environment.waitUntilAllowed()
+            try await environment.waitUntilAllowed(joining: true)
             if isCancelled { throw CancellationError() }
             try? FileManager.default.removeItem(at: url)
             do {
@@ -162,6 +172,7 @@ final class FilmRunner: @unchecked Sendable {
         }
         job.resultFile = name
         try job.save()
+        onJob(job)   // плеер переключится на готовый файл
         for segment in job.segments { try? FileManager.default.removeItem(at: job.url(segment)) }
         RunLog.shared.add("Фильм готов: \(job.framesDone) кадров за \(job.workSeconds.clock), склеек \(job.cuts)")
         return job.result!

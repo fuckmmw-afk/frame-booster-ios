@@ -153,7 +153,8 @@ func audioOnset(_ url: URL) async throws -> Double {
 final class TestEnvironment: FilmEnvironment, @unchecked Sendable {
     var started = 0
     var onStart: ((Int, ClipConverter) -> Void)?
-    func waitUntilAllowed() async throws {}
+    func waitUntilAllowed(joining: Bool) async throws {}
+    func joiningStarted() async {}
     func segmentStarted(_ converter: ClipConverter) { started += 1; onStart?(started, converter) }
     func segmentEnded() {}
     func isInterruption(_ error: Error) -> Bool { error.localizedDescription.contains("фон") }
@@ -172,7 +173,7 @@ do {
     let first = FilmRunner(job: job, source: video, environment: env, onStatus: { _ in })
     env.onStart = { n, converter in
         guard n == 2 else { return first.control.thermalState = { .nominal } }
-        // «Свернули приложение» на 22-й паре: 16 уходит на запас перед сегментом, остальные уже в нём.
+        // «Свернули приложение» на 22-й паре: до 16 уходит на запас перед сегментом, остальные уже в нём.
         let calls = Counter()
         first.control.thermalState = {
             calls.value += 1
@@ -192,6 +193,34 @@ do {
     let cut = saved.segments.count > 1 ? saved.segments[1].frames : 0
     check(cut > 0 && cut < 77, "фильм: досрочно закрытый сегмент сохранил \(cut) кадров из 77")
 
+    // Плеер: смотрим, пока фильм ещё делается.
+    do {
+        let stream = FilmVideoStream()
+        let chunks = saved.chunks
+        for start in [0, 20, 90, 100] {   // 90 — внутри короткого сегмента, 100 — у самого стыка
+            stream.chunks = Array(chunks.prefix(2))
+            stream.seek(to: CMTime(value: CMTimeValue(start), timescale: 120))
+            var shown: [CMTime] = [], first = true, startsWithKey = false, grown = false
+            while true {
+                guard let sample = stream.next() else {
+                    if grown { break }
+                    grown = true
+                    stream.chunks = chunks   // появился новый сегмент
+                    continue
+                }
+                if first { startsWithKey = FilmVideoStream.isKeyframe(sample); first = false }
+                if !FilmVideoStream.isHidden(sample) { shown.append(CMSampleBufferGetPresentationTimeStamp(sample)) }
+            }
+            let expected = (start..<saved.framesDone).map { CMTime(value: CMTimeValue($0), timescale: 120) }
+            check(startsWithKey && shown == expected, "плеер: с кадра \(start) показано \(shown.count) из \(expected.count) подряд, ключевой первым: \(startsWithKey)")
+        }
+        let sound = FilmAudioStream(url: source, origin: saved.origin!)
+        sound.seek(to: CMTime(seconds: 1.5, preferredTimescale: 90_000))
+        let sample = sound.next()
+        let time = sample.map { CMSampleBufferGetPresentationTimeStamp($0).seconds } ?? -1
+        check(abs(time - 1.5) < 0.05, "плеер: звук после перемотки с \(time) с")
+    }
+
     // Повреждённый хвост: последний сегмент пропал с диска.
     try FileManager.default.removeItem(at: saved.url(saved.segments.last!))
     let before = saved.segments.count
@@ -209,6 +238,12 @@ do {
         worst = max(worst, abs(value - 30 - 2 * position))
     }
     check(worst <= 2.5, "фильм: кадры на местах, отклонение \(worst)")
+    let joined = FilmVideoStream()
+    joined.chunks = FilmJob.load()!.chunks
+    joined.seek(to: CMTime(value: 301, timescale: 120))
+    var tail = 0
+    while let sample = joined.next() { if !FilmVideoStream.isHidden(sample) { tail += 1 } }
+    check(tail == 179, "плеер: готовый файл с кадра 301, показано \(tail) из 179")
     let onset = try await audioOnset(result.url)
     check(abs(onset - 2) < 0.015, "фильм: сигнал на \(onset) с, ждали 2,0")
     check(FilmJob.load()?.result != nil, "фильм: результат переживает перезапуск")

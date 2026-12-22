@@ -35,6 +35,15 @@ struct FilmScreen: View {
             }
             .monospacedDigit()
             Spacer()
+            if s.stage == .frames {
+                Text("Держите приложение на экране: свёрнутым приложениям iPhone не даёт GPU. Сделанное сохраняется.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            Button { model.watch() } label: {
+                Label(model.canWatch ? "Смотреть" : "Смотреть можно после первого сегмента", systemImage: "play.fill")
+                    .font(.headline).foregroundStyle(model.canWatch ? .black : .secondary).frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.glassProminent).controlSize(.extraLarge).disabled(!model.canWatch)
             HStack(spacing: 12) {
                 Button { model.togglePause() } label: {
                     Label(model.filmPaused ? "Продолжить" : "Пауза", systemImage: model.filmPaused ? "play.fill" : "pause.fill").frame(maxWidth: .infinity)
@@ -80,6 +89,10 @@ struct UnfinishedScreen: View {
             Spacer()
             Button { model.resumeFilm() } label: { Text("Продолжить").font(.headline).foregroundStyle(.black).frame(maxWidth: .infinity) }
                 .buttonStyle(.glassProminent)
+            if job.framesDone > 0 {
+                Button { model.watchUnfinished(job) } label: { Label("Смотреть готовое", systemImage: "play.fill").frame(maxWidth: .infinity) }
+                    .buttonStyle(.glass)
+            }
             Button(role: .destructive) { confirmDelete = true } label: { Text("Удалить прогресс").frame(maxWidth: .infinity) }
                 .buttonStyle(.glass)
         }

@@ -28,8 +28,6 @@ final class SegmentJoiner: @unchecked Sendable {
 
     private var stopped: Bool { isCancelled() || lock.withLock { failure != nil } }
 
-    private struct Part { let reader: AVAssetReader; let output: AVAssetReaderTrackOutput; let offset: CMTime }
-
     func run() async throws {
         let fps = CMTimeScale(job.options.fps)
         let duration = CMTime(value: CMTimeValue(job.framesDone), timescale: fps)
@@ -40,15 +38,10 @@ final class SegmentJoiner: @unchecked Sendable {
         writer.metadata = ((try? await asset.load(.metadata)) ?? []) + [ClipConverter.fullFrameRateItem()]
         writer.movieTimeScale = FrameGrid.outputTimescale(fps: job.options.fps)
 
-        // Видео: дорожки сегментов открываем заранее, чтобы повреждённый сегмент нашёлся до записи.
-        var tracks: [(AVURLAsset, AVAssetTrack, CMTime)] = []
-        var format: CMFormatDescription?
-        for segment in job.segments {
-            let part = AVURLAsset(url: job.url(segment))
-            guard let track = try await part.loadTracks(withMediaType: .video).first else { throw AppError("Сегмент \(segment.file) повреждён.") }
-            if format == nil { format = try await track.load(.formatDescriptions).first }
-            tracks.append((part, track, origin + CMTime(value: segment.firstIndex, timescale: fps)))
-        }
+        // Сегментов могут быть сотни, поэтому каждый открывается только на время копирования.
+        guard let first = try await AVURLAsset(url: job.url(job.segments[0])).loadTracks(withMediaType: .video).first
+        else { throw AppError("Сегмент \(job.segments[0].file) повреждён.") }
+        let format = try await first.load(.formatDescriptions).first
         let video = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: format)
         video.expectsMediaDataInRealTime = false
         video.transform = try await sourceTrack.load(.preferredTransform)
@@ -100,7 +93,7 @@ final class SegmentJoiner: @unchecked Sendable {
         writer.startSession(atSourceTime: origin)
 
         let group = DispatchGroup()
-        spawn(group) { [self] in try copyVideo(tracks, video, writer) }
+        spawn(group) { [self] in try copyVideo(video, writer) }
         for (out, input) in pairs { spawn(group) { [self] in try copy(out, input, writer, offset: nil) ; if !stopped { input.markAsFinished() } } }
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in group.notify(queue: .global()) { c.resume() } }
 
@@ -124,8 +117,11 @@ final class SegmentJoiner: @unchecked Sendable {
         thread.start()
     }
 
-    private func copyVideo(_ tracks: [(AVURLAsset, AVAssetTrack, CMTime)], _ input: AVAssetWriterInput, _ writer: AVAssetWriter) throws {
-        for (n, (asset, track, offset)) in tracks.enumerated() {
+    private func copyVideo(_ input: AVAssetWriterInput, _ writer: AVAssetWriter) throws {
+        for (n, segment) in job.segments.enumerated() {
+            let asset = AVURLAsset(url: job.url(segment))
+            guard let track = asset.tracks(withMediaType: .video).first else { throw AppError("Сегмент \(segment.file) повреждён.") }
+            let offset = origin + CMTime(value: segment.firstIndex, timescale: CMTimeScale(job.options.fps))
             let reader = try AVAssetReader(asset: asset)
             let out = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
             out.alwaysCopiesSampleData = false
@@ -135,7 +131,7 @@ final class SegmentJoiner: @unchecked Sendable {
             try copy(out, input, writer, offset: offset)
             if stopped { reader.cancelReading(); return }
             if reader.status == .failed { throw AppError("Сегмент \(n + 1): \(reader.error.map(FrameEngine.describe) ?? "ошибка чтения")") }
-            onProgress(Double(n + 1) / Double(tracks.count))
+            onProgress(Double(n + 1) / Double(job.segments.count))
         }
         input.markAsFinished()
     }

@@ -29,6 +29,9 @@ final class AppModel {
     var filmState = WorkControl.State.running
     var filmPaused = false
     private(set) var isFilmResult = false
+    private(set) var filmJob: FilmJob?
+    private(set) var isFilmRunning = false
+    var player: FilmPlayer?
 
     // Настройки
     /// 0 — как в исходнике.
@@ -36,7 +39,7 @@ final class AppModel {
     var bitrateQuality: Double { didSet { store.set(bitrateQuality, forKey: "bitrateQuality") } }
     var detectCuts: Bool { didSet { store.set(detectCuts, forKey: "detectCuts") } }
     var cutThreshold: Double { didSet { store.set(cutThreshold, forKey: "cutThreshold") } }
-    var segmentMinutes: Double { didSet { store.set(segmentMinutes, forKey: "segmentMinutes") } }
+    var segmentSeconds: Double { didSet { store.set(segmentSeconds, forKey: "segmentSeconds") } }
     var fps: Int { didSet { store.set(fps, forKey: "fps") } }
     var quality: Bool { didSet { store.set(quality, forKey: "quality") } }
     var autoBitrate: Bool { didSet { store.set(autoBitrate, forKey: "autoBitrate") } }
@@ -52,7 +55,7 @@ final class AppModel {
     init() {
         store.register(defaults: ["fps": 120, "quality": true, "autoBitrate": true, "megabits": 40.0,
                                   "testLength": 30.0, "recycleEvery": 1200.0, "keepAwake": true,
-                                  "shortSide": 0, "bitrateQuality": 1.0, "detectCuts": true, "cutThreshold": 0.45, "segmentMinutes": 1.0])
+                                  "shortSide": 0, "bitrateQuality": 1.0, "detectCuts": true, "cutThreshold": 0.45, "segmentSeconds": 20.0])
         fps = store.integer(forKey: "fps")
         quality = store.bool(forKey: "quality")
         autoBitrate = store.bool(forKey: "autoBitrate")
@@ -64,7 +67,7 @@ final class AppModel {
         bitrateQuality = store.double(forKey: "bitrateQuality")
         detectCuts = store.bool(forKey: "detectCuts")
         cutThreshold = store.double(forKey: "cutThreshold")
-        segmentMinutes = store.double(forKey: "segmentMinutes")
+        segmentSeconds = store.double(forKey: "segmentSeconds")
         FilmJob.cleanUp()
         if let job = FilmJob.load() { restore(job) }
     }
@@ -155,7 +158,7 @@ final class AppModel {
             FilmJob.delete()
             let folder = "Film-" + UUID().uuidString
             let job = FilmJob(sourceFile: FilmJob.relative(source.url), sourceName: source.name, folder: folder, options: options,
-                              segmentFrames: max(1, Int(segmentMinutes * 60)) * fps,
+                              segmentFrames: max(5, Int(segmentSeconds)) * fps,
                               totalFrames: Int((source.duration * Double(fps)).rounded(.up)))
             try job.save()
             runFilm(job, source: source)
@@ -188,6 +191,7 @@ final class AppModel {
                 source = try await SourceVideo.load(url: job.sourceURL, name: job.sourceName)
                 fps = job.options.fps
                 isFilmResult = true
+                filmJob = job
                 phase = .done(result)
             } catch {
                 phase = .unfinished(job)
@@ -201,7 +205,14 @@ final class AppModel {
         let runner = FilmRunner(job: job, source: source, environment: background) { [weak self] status in
             background.report(status)
             Task { @MainActor in self?.filmStatus = status }
+        } onJob: { [weak self] job in
+            Task { @MainActor in
+                self?.filmJob = job
+                self?.player?.update(job)
+            }
         }
+        filmJob = job
+        isFilmRunning = true
         film = runner
         filmStatus = FilmStatus(framesDone: job.framesDone, totalFrames: job.totalFrames)
         filmPaused = false
@@ -235,6 +246,7 @@ final class AppModel {
             }
             watcher.cancel()
             film = nil
+            isFilmRunning = false
             UIApplication.shared.isIdleTimerDisabled = false
         }
     }
@@ -246,6 +258,26 @@ final class AppModel {
     }
 
     func stopFilm() { film?.stop() }
+
+    // MARK: - Просмотр
+
+    var canWatch: Bool { (filmJob?.framesDone ?? 0) > 0 }
+
+    func watch() {
+        guard let source, let filmJob, filmJob.framesDone > 0 else { return }
+        player = FilmPlayer(source: source, job: filmJob)
+    }
+
+    /// Незаконченный фильм с прошлого запуска: исходник ещё не прочитан.
+    func watchUnfinished(_ job: FilmJob) {
+        Task {
+            do {
+                if source == nil { source = try await SourceVideo.load(url: job.sourceURL, name: job.sourceName) }
+                filmJob = job
+                watch()
+            } catch { alert = error.localizedDescription }
+        }
+    }
 
     // MARK: - Обработка
 

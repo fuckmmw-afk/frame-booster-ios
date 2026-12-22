@@ -420,7 +420,7 @@ final class ClipConverter: @unchecked Sendable {
             AVVideoCompressionPropertiesKey: [
                 AVVideoAverageBitRateKey: bitrate,
                 AVVideoExpectedSourceFrameRateKey: options.fps,
-                AVVideoMaxKeyFrameIntervalDurationKey: 2,
+                AVVideoMaxKeyFrameIntervalDurationKey: plan.isSegment ? 1 : 2,   // у фильма чаще: плеер быстрее перематывает
                 AVVideoAllowFrameReorderingKey: !plan.isSegment,
                 AVVideoProfileLevelKey: (tenBit ? kVTProfileLevel_HEVC_Main10_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel) as String,
             ] as [String: Any],

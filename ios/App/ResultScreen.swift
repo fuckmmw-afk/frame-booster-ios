@@ -42,6 +42,10 @@ struct ResultScreen: View {
                     .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
 
                 VStack(spacing: 12) {
+                    if model.isFilmResult {
+                        Button { player.pause(); model.watch() } label: { Label("Смотреть на весь экран", systemImage: "play.fill").frame(maxWidth: .infinity) }
+                            .buttonStyle(.glass)
+                    }
                     Button { model.saveToPhotos(result.url) } label: {
                         Label(model.savedToPhotos ? "Сохранено в Фото" : "Сохранить в Фото",
                               systemImage: model.savedToPhotos ? "checkmark" : "square.and.arrow.down")

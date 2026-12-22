@@ -103,7 +103,7 @@ final class ComparePlayer {
 
 /// Просит экран держать 120 Гц и меряет, сколько он даёт на самом деле.
 @MainActor
-private final class DisplayMeter: NSObject {
+final class DisplayMeter: NSObject {
     private var link: CADisplayLink?
     private var frames = 0
     private var since = 0.0

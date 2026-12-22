@@ -43,10 +43,10 @@ struct SettingsScreen: View {
                 Section {
                     slider("Перезапуск движка", model.recycleEvery == 0 ? "только при нехватке" : "каждые \(Int(model.recycleEvery)) кадров",
                            $model.recycleEvery, 0...6000, 300)
-                    slider("Сегмент фильма", "\(Int(model.segmentMinutes)) мин", $model.segmentMinutes, 1...10, 1)
+                    slider("Сегмент фильма", "\(Int(model.segmentSeconds)) с", $model.segmentSeconds, 10...120, 10)
                     Toggle("Не гасить экран", isOn: $model.keepAwake)
                 } header: { Text("Работа") } footer: {
-                    Text("Перезапуск возвращает память, которую накапливает движок Apple. После каждого сегмента прогресс сохраняется; при вылете теряется только текущий.")
+                    Text("Перезапуск возвращает память, которую накапливает движок Apple. После каждого сегмента прогресс сохраняется; при вылете теряется только текущий. Чем короче сегмент, тем раньше его можно смотреть.")
                 }
 
                 Section {

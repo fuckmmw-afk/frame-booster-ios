@@ -1,7 +1,9 @@
 import BackgroundTasks
 import UIKit
 
-/// Фон: BGContinuedProcessingTask, а если iOS его не дала — аккуратное закрытие сегмента при сворачивании.
+/// Фон. Кадры в фоне делать нельзя: движку нужен GPU, а iPhone его свёрнутым приложениям не даёт
+/// (проверено на iPhone 17 Pro, iOS 27.3: ошибка -12905). Поэтому при сворачивании сегмент аккуратно закрывается,
+/// а BGContinuedProcessingTask используется только для склейки, где GPU не нужен.
 final class BackgroundWork: FilmEnvironment, @unchecked Sendable {
     private let lock = NSLock()
     private var inBackground = false
@@ -14,7 +16,7 @@ final class BackgroundWork: FilmEnvironment, @unchecked Sendable {
     private var observers: [NSObjectProtocol] = []
     private var title = ""
     private var finished = false
-    private var lastSubtitle = Date.distantPast
+    private var joining = false
 
     @MainActor
     func start(title: String) {
@@ -24,9 +26,6 @@ final class BackgroundWork: FilmEnvironment, @unchecked Sendable {
             center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in self?.entered() },
             center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in self?.returned() },
         ]
-        let gpu = BGTaskScheduler.supportedResources.contains(.gpu)
-        RunLog.shared.add("Фон: GPU в фоне на этом iPhone \(gpu ? "есть, но нужен entitlement" : "не поддерживается")")
-        submit()
     }
 
     /// Просит у iOS длительную работу. Вызывать только с экрана.
@@ -40,7 +39,7 @@ final class BackgroundWork: FilmEnvironment, @unchecked Sendable {
             RunLog.shared.add("Фон: iOS не приняла идентификатор \(identifier). Возможно, при подписи изменился bundle ID")
             return
         }
-        let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: title, subtitle: "Готовлю кадры")
+        let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: title, subtitle: "Склеиваю файл")
         request.strategy = .queue
         do {
             try BGTaskScheduler.shared.submit(request)
@@ -72,16 +71,16 @@ final class BackgroundWork: FilmEnvironment, @unchecked Sendable {
         let canWork = lock.withLock { () -> Bool in
             inBackground = true
             touchedBackground = true
-            return task != nil && !hardwareBlocked
+            return joining && task != nil && !hardwareBlocked
         }
-        RunLog.shared.add(canWork ? "Приложение свёрнуто, продолжаю в фоне" : "Приложение свёрнуто, закрываю сегмент и жду возвращения")
+        RunLog.shared.add(canWork ? "Приложение свёрнуто, склеиваю в фоне" : "Приложение свёрнуто, сохраняю сделанное и жду возвращения")
         if !canWork { closeSegment() }
     }
 
     private func returned() {
         let needsTask = lock.withLock { () -> Bool in
             inBackground = false
-            return task == nil && !hardwareBlocked && !finished
+            return joining && task == nil && !hardwareBlocked && !finished
         }
         RunLog.shared.add("Приложение снова на экране")
         if needsTask { submit() }
@@ -109,13 +108,7 @@ final class BackgroundWork: FilmEnvironment, @unchecked Sendable {
 
     func report(_ status: FilmStatus) {
         guard let task = lock.withLock({ self.task }) else { return }
-        let done = status.stage == .joining ? 970 + status.joinFraction * 30 : status.fraction * 970
-        task.progress.completedUnitCount = Int64(done)
-        if Date().timeIntervalSince(lastSubtitle) > 5 {
-            lastSubtitle = Date()
-            task.updateTitle(title, subtitle: status.stage == .joining ? "Склеиваю файл"
-                : "\(Int(status.fraction * 100))%, осталось \(status.eta.clock)")
-        }
+        task.progress.completedUnitCount = Int64(status.joinFraction * 1000)
     }
 
     @MainActor
@@ -134,17 +127,23 @@ final class BackgroundWork: FilmEnvironment, @unchecked Sendable {
 
     // MARK: - FilmEnvironment
 
-    func waitUntilAllowed() async throws {
-        while lock.withLock({ inBackground && (task == nil || hardwareBlocked) }) {
+    func waitUntilAllowed(joining: Bool) async throws {
+        while lock.withLock({ inBackground && (!joining || task == nil || hardwareBlocked) }) {
             try await Task.sleep(for: .milliseconds(500))
         }
+        if joining { lock.withLock { touchedBackground = inBackground } }
+    }
+
+    func joiningStarted() async {
+        let onScreen = lock.withLock { () -> Bool in joining = true; return !inBackground }
+        if onScreen { submit() }
     }
 
     func segmentStarted(_ converter: ClipConverter) {
         let mustClose = lock.withLock { () -> Bool in
             self.converter = converter
             touchedBackground = inBackground
-            return inBackground && (task == nil || hardwareBlocked)
+            return inBackground
         }
         if mustClose { closeSegment() }
     }
@@ -163,7 +162,7 @@ final class BackgroundWork: FilmEnvironment, @unchecked Sendable {
             return (true, task)
         }
         if let blocked {
-            RunLog.shared.add("Фон: обработка в фоне не работает: \(error.localizedDescription). Дальше только на экране")
+            RunLog.shared.add("Фон: склейка в фоне не удалась: \(error.localizedDescription). Повторю на экране")
             blocked.setTaskCompleted(success: false)
         }
         return touched
