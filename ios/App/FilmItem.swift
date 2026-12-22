@@ -52,7 +52,8 @@ struct FilmItem: Codable, Identifiable, Equatable {
                 continue
             }
             // Путь к папке приложения меняется после переустановки.
-            item.source?.url = item.fileURL
+            let url = item.fileURL
+            item.source?.url = url
             let known: Set<String> = ["item.json", "poster.jpg", "Film", item.file]
             for extra in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where !known.contains(extra) {
                 try? FileManager.default.removeItem(at: folder.appendingPathComponent(extra))

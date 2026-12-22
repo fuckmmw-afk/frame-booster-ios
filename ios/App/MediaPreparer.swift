@@ -29,7 +29,11 @@ enum MediaPreparer {
 
     static func prepare(_ url: URL, name: String, quality: Double = 1, control: Control) async throws -> Prepared {
         if isAppleContainer(url), let source = await open(url, name: name) {
-            return Prepared(source: source, replaced: false, summary: "iPhone читает файл сам", warning: nil)
+            // iOS молча выбрасывает незнакомый звук (MP2, DTS): фильм остался бы немым.
+            if await decodableAudio(url) >= Int(mp_audio_tracks(url.path)) {
+                return Prepared(source: source, replaced: false, summary: "iPhone читает файл сам", warning: nil)
+            }
+            RunLog.shared.add("\(name): не весь звук понятен iPhone, перекладываю файл")
         }
         let output = url.deletingLastPathComponent().appendingPathComponent("prepared.mp4")
         var reason = ""
@@ -76,6 +80,12 @@ enum MediaPreparer {
 
     private static func text<T>(_ tuple: T) -> String {
         withUnsafeBytes(of: tuple) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+    }
+
+    private static func decodableAudio(_ url: URL) async -> Int {
+        var count = 0
+        for track in (try? await AVURLAsset(url: url).loadTracks(withMediaType: .audio)) ?? [] where (try? await track.load(.isDecodable)) == true { count += 1 }
+        return count
     }
 
     /// MP4/MOV узнаём по содержимому, а не по расширению.

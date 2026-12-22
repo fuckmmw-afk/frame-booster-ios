@@ -586,6 +586,20 @@ static int run(Job *j, const char *input, const char *output, int force, mp_prog
     return 0;
 }
 
+int mp_audio_tracks(const char *input) {
+    AVFormatContext *in = NULL;
+    int count = 0;
+    av_log_set_level(AV_LOG_FATAL);
+    if (avformat_open_input(&in, input, NULL, NULL) < 0) return 0;
+    if (avformat_find_stream_info(in, NULL) >= 0)
+        for (unsigned i = 0; i < in->nb_streams; i++) {
+            const AVCodecParameters *p = in->streams[i]->codecpar;
+            if (p->codec_type == AVMEDIA_TYPE_AUDIO && p->ch_layout.nb_channels > 0 && p->sample_rate > 0 && can_decode(in->streams[i])) count++;
+        }
+    avformat_close_input(&in);
+    return count;
+}
+
 int mp_prepare(const char *input, const char *output, int force, double quality, mp_progress progress, void *context, mp_info *info) {
     memset(info, 0, sizeof *info);
     av_log_set_level(AV_LOG_FATAL);

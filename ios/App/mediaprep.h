@@ -31,6 +31,9 @@ typedef struct {
 /// Вызывается с рабочего потока; вернуть не 0 — отменить.
 typedef int (*mp_progress)(void *context, double fraction);
 
+/// Сколько в файле звуковых дорожек, которые можно прочитать.
+int mp_audio_tracks(const char *input);
+
 /// quality — множитель битрейта для перекодирования, 1 — обычное высокое.
 int mp_prepare(const char *input, const char *output, int force_transcode, double quality, mp_progress progress, void *context, mp_info *info);
 #endif

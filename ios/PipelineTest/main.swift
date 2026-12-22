@@ -308,14 +308,18 @@ do {
             while let s = out.copyNextSampleBuffer() { if CMSampleBufferGetImageBuffer(s) != nil { frames += 1 } }
             let kind = !done.replaced ? "native" : done.summary.contains("перекодировано") ? "enc" : "copy"
             let rate = done.source.fps
-            check(expect != "bad" && (expect == kind || expect == "any") && frames >= 47 && frames <= 51 && abs(rate - (file.contains("film") ? 23.976 : 25)) < 0.1,
+            check(expect != "bad" && (expect == kind || expect == "any") && frames >= 47 && frames <= 51 && audio == (file.contains("dts_ac3") ? 3 : 1) && abs(rate - (file.contains("film") ? 23.976 : 25)) < 0.1,
                   "формат \(file): \(kind), \(done.source.codec) \(done.source.width)×\(done.source.height) 10 бит \(done.source.tenBit), \(rate) fps, кадров \(frames), звук \(audio), субтитры \(subs)")
             if file.contains("e2e") {
+                let list = try await video.loadAssociatedTracks(ofType: .chapterList), locales = try await asset.load(.availableChapterLocales)
+                print("главы источника: связей \(list.count) \(list.map(\.mediaType.rawValue)), языки \(locales.map(\.identifier)), text \(try await asset.loadTracks(withMediaType: .text).count)")
                 let job = FilmJob(sourceFile: FilmJob.relative(done.source.url), sourceName: file, folder: "Film/" + UUID().uuidString, options: ConvertOptions(), segmentFrames: 90, totalFrames: 250)
                 let film = try await FilmRunner(job: job, source: done.source, environment: TestEnvironment(), onStatus: { _ in }).run()
                 let result = AVURLAsset(url: film.url)
                 let a = try await result.loadTracks(withMediaType: .audio), s = try await result.loadTracks(withMediaType: .subtitle)
                 let chapters = try await result.loadChapterMetadataGroups(bestMatchingPreferredLanguages: ["ru", "en"]).count
+                let kept = try await result.loadTracks(withMediaType: .video)[0].loadAssociatedTracks(ofType: .chapterList).count
+                print("главы фильма: связей \(kept), языки \(try await result.load(.availableChapterLocales).map(\.identifier)), text \(try await result.loadTracks(withMediaType: .text).count)", RunLog.shared.text.split(separator: "\n").last { $0.contains("скопировано дорожек") } ?? "")
                 let length = try await result.load(.duration).seconds
                 check(a.count == audio && s.count == subs && abs(length - 2) < 0.1, "фильм из \(file): \(length) с, звук \(a.count), субтитры \(s.count), глав \(chapters)")
             }
