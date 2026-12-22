@@ -56,7 +56,7 @@ let source = try WorkFiles.new(name: "source.mov")
 try await makeSource(source)
 let video = try await SourceVideo.load(url: source, name: "source.mov")
 print("источник:", video.width, video.height, video.fps, video.duration)
-check(abs(video.fps - 25) < 0.01, "исходник 25 fps")
+check(video.fps == 25 && !video.isVariableRate, "частота определена: \(video.rateText)")
 
 for fps in [120, 90, 60] {
     let out = try WorkFiles.new(name: "out\(fps).mov")

@@ -119,4 +119,24 @@ final class FrameGridTests: XCTestCase {
         // Тёмный фильм: разница в яркости мала, но склейка видна.
         XCTAssertGreaterThan(texture(0, 2, 18).difference(to: texture(0, 4, 40)), 0.6)
     }
+
+    func testFrameRateDetection() {
+        func times(_ fps: Double, _ n: Int = 240, from: Double = 0) -> [Double] { (0..<n).map { from + Double($0) / fps } }
+        func rounded(_ t: [Double]) -> [Double] { t.map { ($0 * 1000).rounded() / 1000 } }
+        for fps in [24000.0 / 1001, 24, 25, 30000.0 / 1001, 30, 50, 60000.0 / 1001, 60] {
+            for t in [times(fps), rounded(times(fps, from: 61.37))] {
+                let found = DetectedFrameRate(windows: [t, t.map { $0 + 100 }])!
+                XCTAssertEqual(found.fps, fps, accuracy: 1e-6); XCTAssertFalse(found.isVariable)
+            }
+        }
+        // Нестандартную частоту не подгоняем.
+        XCTAssertEqual(DetectedFrameRate(windows: [times(17)])!.fps, 17, accuracy: 0.01)
+        // Один выпавший кадр частоту не меняет.
+        var gap = times(25); gap.remove(at: 100)
+        XCTAssertEqual(DetectedFrameRate(windows: [gap])!, DetectedFrameRate(windows: [times(25)])!)
+        // Запись экрана: каждый третий кадр пропущен.
+        let screen = times(60).enumerated().filter { $0.offset % 3 != 2 }.map(\.element)
+        XCTAssertTrue(DetectedFrameRate(windows: [screen])!.isVariable)
+        XCTAssertNil(DetectedFrameRate(windows: [[0]]))
+    }
 }

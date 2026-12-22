@@ -53,7 +53,11 @@ struct SourceScreen: View {
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Частота кадров")
+                    HStack {
+                        Text("Частота кадров")
+                        Spacer()
+                        Text("\(source.fps.formatted(.number.precision(.fractionLength(0...3)))) → \(model.fps)").foregroundStyle(.secondary).monospacedDigit()
+                    }
                     Picker("Частота кадров", selection: Binding(
                         get: { custom ? 0 : model.fps },
                         set: { custom = $0 == 0; if $0 > 0 { model.fps = $0 } }
@@ -142,7 +146,6 @@ struct SourceScreen: View {
     }
 
     private var info: String {
-        let fps = source.fps.formatted(.number.precision(.fractionLength(0...3)))
-        return "\(source.width)×\(source.height) · \(fps) fps · \(source.duration.clock)\(source.hdr ? " · HDR" : "")"
+        "\(source.width)×\(source.height) · \(source.rateText) · \(source.duration.clock)\(source.hdr ? " · HDR" : "")"
     }
 }

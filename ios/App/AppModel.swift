@@ -107,7 +107,7 @@ final class AppModel {
             }
             if let near = known.min(by: { abs($0.0 - pixels) < abs($1.0 - pixels) }) { perPair = near.1 * Double(pixels) / Double(near.0) }
         }
-        return Estimate(seconds: perPair.map { $0 / 1000 * source.duration * source.fps }, exact: exact,
+        return Estimate(seconds: perPair.map { $0 / 1000 * source.duration * source.averageFPS }, exact: exact,
                         bytes: Int(Double(bitrate) / 8 * source.duration))
     }
 
@@ -134,6 +134,7 @@ final class AppModel {
                     WorkFiles.remove(source?.url)
                     source = video
                     startTime = 0
+                    RunLog.shared.add("Открыто \(video.name): определено \(video.rateText), в заголовке \(String(format: "%.3f", video.averageFPS))")
                     phase = .ready
                 } catch {
                     WorkFiles.remove(file.url)

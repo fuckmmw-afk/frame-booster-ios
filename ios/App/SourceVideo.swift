@@ -7,7 +7,11 @@ struct SourceVideo {
     let url: URL
     let name: String
     let duration: Double
+    /// Основная частота, определённая по меткам кадров.
     let fps: Double
+    /// Средняя за весь ролик, из заголовка: по ней считается число кадров.
+    let averageFPS: Double
+    let isVariableRate: Bool
     /// Размер закодированного кадра (без поворота).
     let width: Int
     let height: Int
@@ -40,15 +44,37 @@ struct SourceVideo {
         let bits = ext[kCMFormatDescriptionExtension_BitsPerComponent as String] as? Int ?? 8
         let sub = CMFormatDescriptionGetMediaSubType(format)
         let codec = String([24, 16, 8, 0].map { Character(UnicodeScalar(UInt8((sub >> $0) & 0xff))) })
+        let duration = try await asset.load(.duration).seconds
+        let detected = DetectedFrameRate(windows: Self.sampleTimes(track, duration: duration))
         let shown = CGRect(origin: .zero, size: natural).applying(transform)
         return SourceVideo(
             url: url, name: name,
-            duration: try await asset.load(.duration).seconds,
-            fps: Double(fps), width: Int(size.width), height: Int(size.height),
+            duration: duration,
+            fps: detected?.fps ?? Double(fps), averageFPS: Double(fps), isVariableRate: detected?.isVariable ?? false,
+            width: Int(size.width), height: Int(size.height),
             displaySize: CGSize(width: abs(shown.width), height: abs(shown.height)),
             rotation: atan2(transform.b, transform.a),
             tenBit: hdr || bits > 8, hdr: hdr, codec: codec,
             audioTracks: try await asset.loadTracks(withMediaType: .audio).count)
+    }
+
+    /// Метки кадров из начала, середины и ближе к концу. Курсор читает только таблицу кадров, поэтому это быстро.
+    private static func sampleTimes(_ track: AVAssetTrack, duration: Double) -> [[Double]] {
+        guard track.canProvideSampleCursors else { return [] }
+        let starts = duration > 60 ? [0, duration * 0.4, duration * 0.8] : [0]
+        return starts.compactMap { start in
+            guard let cursor = track.makeSampleCursor(presentationTimeStamp: CMTime(seconds: start, preferredTimescale: 90_000)) else { return nil }
+            var times = [cursor.presentationTimeStamp.seconds]
+            while times.count < 300, cursor.stepInPresentationOrder(byCount: 1) == 1 { times.append(cursor.presentationTimeStamp.seconds) }
+            return times
+        }
+    }
+
+    /// «23,976 fps» или «30 fps, плавает (в среднем 27,4)».
+    var rateText: String {
+        func text(_ v: Double) -> String { v.formatted(.number.precision(.fractionLength(0...3))) }
+        guard isVariableRate else { return "\(text(fps)) fps" }
+        return "\(text(fps)) fps, плавает (в среднем \(averageFPS.formatted(.number.precision(.fractionLength(0...1)))))"
     }
 
     /// Причина, по которой движок Apple не возьмёт это видео, или nil.
