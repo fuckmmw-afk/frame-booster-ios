@@ -27,16 +27,19 @@ enum WorkFiles {
         return dir.appendingPathComponent(name)
     }
 
+    /// Забирает чужой файл в новую личную папку: переносит, а если нельзя, копирует.
+    static func take(_ url: URL) throws -> URL {
+        let copy = try new(name: url.lastPathComponent)
+        do { try FileManager.default.moveItem(at: url, to: copy) } catch {
+            do { try FileManager.default.copyItem(at: url, to: copy) } catch { remove(copy); throw error }
+        }
+        return copy
+    }
+
     /// Удаляет файл вместе с его личной папкой.
     static func remove(_ url: URL?) {
         guard let url, url.path.hasPrefix(folder.path) else { return }
         try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
-    }
-
-    static func removeAll(except kept: Set<String> = []) {
-        for item in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where !kept.contains(item) {
-            try? FileManager.default.removeItem(at: folder.appendingPathComponent(item))
-        }
     }
 
     static var freeSpace: Int {

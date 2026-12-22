@@ -28,7 +28,7 @@ struct ProcessingScreen: View {
             Spacer()
             Text("Не сворачивайте приложение: короткий тест в фоне не идёт.")
                 .font(.footnote).foregroundStyle(.secondary)
-            Button { model.cancel() } label: { Text("Остановить").frame(maxWidth: .infinity) }
+            Button { model.cancelTest() } label: { Text("Остановить").frame(maxWidth: .infinity) }
                 .buttonStyle(.glass).controlSize(.extraLarge)
         }
         .padding(24)

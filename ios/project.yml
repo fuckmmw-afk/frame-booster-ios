@@ -6,8 +6,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.3.0"
-    CURRENT_PROJECT_VERSION: "3"
+    MARKETING_VERSION: "0.4.0"
+    CURRENT_PROJECT_VERSION: "4"
     IPHONEOS_DEPLOYMENT_TARGET: "26.0"
     TARGETED_DEVICE_FAMILY: "1"
 packages:
@@ -27,6 +27,11 @@ targets:
         PRODUCT_NAME: Smooth
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: "NO"
+        SWIFT_OBJC_BRIDGING_HEADER: App/Smooth-Bridging-Header.h
+        HEADER_SEARCH_PATHS: ["$(SRCROOT)/ffmpeg/ios/include"]
+        LIBRARY_SEARCH_PATHS: ["$(SRCROOT)/ffmpeg/ios/lib"]
+        OTHER_LDFLAGS: [-lavfilter, -lavformat, -lavcodec, -lswresample, -lswscale, -lavutil, -lz, -lbz2,
+          -framework, VideoToolbox, -framework, CoreMedia, -framework, CoreVideo, -framework, CoreFoundation]
     info:
       path: App/Info.plist
       properties:
@@ -36,6 +41,54 @@ targets:
         UILaunchScreen: {}
         UIUserInterfaceStyle: Dark
         CADisableMinimumFrameDurationOnPhone: true
+        LSSupportsOpeningDocumentsInPlace: false
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Видео
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.movie, public.video, public.avi, org.matroska.mkv, org.webmproject.webm, com.microsoft.windows-media-wmv, com.adobe.flash.video, space.fuckmmw.smooth.ts, space.fuckmmw.smooth.ps, space.fuckmmw.smooth.other]
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: org.matroska.mkv
+            UTTypeDescription: Matroska
+            UTTypeConformsTo: [public.movie]
+            UTTypeTagSpecification:
+              public.filename-extension: [mkv, mk3d]
+              public.mime-type: [video/x-matroska]
+          - UTTypeIdentifier: org.webmproject.webm
+            UTTypeDescription: WebM
+            UTTypeConformsTo: [public.movie]
+            UTTypeTagSpecification:
+              public.filename-extension: [webm]
+              public.mime-type: [video/webm]
+          - UTTypeIdentifier: com.microsoft.windows-media-wmv
+            UTTypeDescription: Windows Media
+            UTTypeConformsTo: [public.movie]
+            UTTypeTagSpecification:
+              public.filename-extension: [wmv, asf]
+              public.mime-type: [video/x-ms-wmv]
+          - UTTypeIdentifier: com.adobe.flash.video
+            UTTypeDescription: Flash Video
+            UTTypeConformsTo: [public.movie]
+            UTTypeTagSpecification:
+              public.filename-extension: [flv, f4v]
+              public.mime-type: [video/x-flv]
+          - UTTypeIdentifier: space.fuckmmw.smooth.ts
+            UTTypeDescription: MPEG-TS
+            UTTypeConformsTo: [public.movie]
+            UTTypeTagSpecification:
+              public.filename-extension: [ts, m2ts, mts]
+              public.mime-type: [video/mp2t]
+          - UTTypeIdentifier: space.fuckmmw.smooth.ps
+            UTTypeDescription: MPEG-PS
+            UTTypeConformsTo: [public.movie]
+            UTTypeTagSpecification:
+              public.filename-extension: [vob, mpg, mpeg]
+              public.mime-type: [video/mpeg]
+          - UTTypeIdentifier: space.fuckmmw.smooth.other
+            UTTypeDescription: Видео
+            UTTypeConformsTo: [public.movie]
+            UTTypeTagSpecification:
+              public.filename-extension: [rm, rmvb, ogv, ogm, divx, mxf, dv]
         NSPhotoLibraryAddUsageDescription: Чтобы сохранить готовое видео в Фото.
         BGTaskSchedulerPermittedIdentifiers: ["$(PRODUCT_BUNDLE_IDENTIFIER).film.*"]
         UIBackgroundModes: [processing]

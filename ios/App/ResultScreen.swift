@@ -2,14 +2,19 @@ import SwiftUI
 
 struct ResultScreen: View {
     @Environment(AppModel.self) private var model
+    let id: String
     let source: SourceVideo
     let result: ConvertResult
+    /// Весь фильм, а не тест.
+    let isFilm: Bool
     @State private var player: ComparePlayer
     @State private var split: CGFloat = 0.5
     @State private var exporting = false
     @State private var confirmLeave = false
 
-    init(source: SourceVideo, result: ConvertResult) {
+    init(id: String, source: SourceVideo, result: ConvertResult, isFilm: Bool) {
+        self.id = id
+        self.isFilm = isFilm
         self.source = source
         self.result = result
         _player = State(initialValue: ComparePlayer(source: source.url, result: result))
@@ -42,20 +47,20 @@ struct ResultScreen: View {
                     .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
 
                 VStack(spacing: 12) {
-                    if model.isFilmResult {
-                        Button { player.pause(); model.watch() } label: { Label("Смотреть на весь экран", systemImage: "play.fill").frame(maxWidth: .infinity) }
+                    if isFilm {
+                        Button { player.pause(); model.watch(id) } label: { Label("Смотреть на весь экран", systemImage: "play.fill").frame(maxWidth: .infinity) }
                             .buttonStyle(.glass)
                     }
                     Button { model.saveToPhotos(result.url) } label: {
-                        Label(model.savedToPhotos ? "Сохранено в Фото" : "Сохранить в Фото",
-                              systemImage: model.savedToPhotos ? "checkmark" : "square.and.arrow.down")
+                        Label(saved ? "Сохранено в Фото" : "Сохранить в Фото",
+                              systemImage: saved ? "checkmark" : "square.and.arrow.down")
                             .foregroundStyle(.black).frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.glassProminent)
-                    .disabled(model.savedToPhotos || model.saving)
+                    .disabled(saved || model.saving)
                     Button { exporting = true } label: { Label("Сохранить в Файлы", systemImage: "folder").frame(maxWidth: .infinity) }
                         .buttonStyle(.glass)
-                    Button { if model.isFilmResult { confirmLeave = true } else { leave() } } label: { Text(model.isFilmResult ? "Закончить с этим фильмом" : "Другой отрезок").frame(maxWidth: .infinity) }
+                    Button { if isFilm { confirmLeave = true } else { leave() } } label: { Text(isFilm ? "Удалить результат" : "Другой отрезок").frame(maxWidth: .infinity) }
                         .buttonStyle(.glass)
                 }
                 .controlSize(.large)
@@ -64,13 +69,14 @@ struct ResultScreen: View {
         }
         .onAppear { player.appear() }
         .onDisappear { player.disappear() }
-        .confirmationDialog("Удалить готовый фильм из приложения?", isPresented: $confirmLeave, titleVisibility: .visible) {
+        .confirmationDialog("Удалить готовый фильм?", isPresented: $confirmLeave, titleVisibility: .visible) {
             Button("Удалить", role: .destructive) { leave() }
-        } message: { Text("Копии, сохранённые в Фото или Файлы, останутся.") }
+        } message: { Text("Исходник останется в библиотеке, копии в Фото и Файлах тоже.") }
         .sheet(isPresented: $exporting) { FileExporter(url: result.url).ignoresSafeArea() }
     }
 
-    private func leave() { player.disappear(); model.backToSource() }
+    private func leave() { player.disappear(); if isFilm { model.deleteResult(id) } else { model.dropTest() } }
+    private var saved: Bool { model.savedToPhotos.contains(result.url) }
 
     private var comparison: some View {
         CompareVideo(before: player.before, after: player.after, split: split)
@@ -83,7 +89,7 @@ struct ResultScreen: View {
                 }
             }
             .overlay(alignment: .topLeading) { tag("\(Int(source.fps.rounded()))").opacity(split > 0.15 ? 1 : 0) }
-            .overlay(alignment: .topTrailing) { tag("\(model.fps)").opacity(split < 0.85 ? 1 : 0) }
+            .overlay(alignment: .topTrailing) { tag("\(result.fps)").opacity(split < 0.85 ? 1 : 0) }
             .aspectRatio(source.displaySize, contentMode: .fit)
             .frame(maxWidth: .infinity, maxHeight: 520)
             .clipShape(.rect(cornerRadius: 16))

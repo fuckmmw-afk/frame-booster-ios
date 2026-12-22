@@ -93,7 +93,7 @@ struct PlayerScreen: View {
 
     /// Сколько готово и когда можно смотреть до конца без остановок.
     private var advice: String {
-        guard model.isFilmRunning else { return "Готово до \(player.readyEnd.clock). Обработка остановлена" }
+        guard model.isPlayerFilmRunning else { return "Готово до \(player.readyEnd.clock). Обработка остановлена" }
         switch model.filmState {
         case .overheated: return "Готово до \(player.readyEnd.clock). iPhone остывает, обработка на паузе"
         case .paused: return "Готово до \(player.readyEnd.clock). Обработка на паузе"
@@ -101,7 +101,7 @@ struct PlayerScreen: View {
         }
         let status = model.filmStatus
         guard status.speed > 0, status.eta.isFinite else { return "Готово до \(player.readyEnd.clock)" }
-        let pace = status.speed / Double(model.fps)
+        let pace = status.speed / Double(model.filmFPS)
         let wait = status.eta - (player.duration - player.position)
         let speed = String(format: "обработка %.1f×", pace)
         return wait <= 0 ? "Готово до \(player.readyEnd.clock), \(speed). Хватит до конца без остановок"

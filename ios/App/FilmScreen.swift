@@ -2,13 +2,14 @@ import SwiftUI
 
 struct FilmScreen: View {
     @Environment(AppModel.self) private var model
+    let item: FilmItem
     @State private var confirmStop = false
     @State private var stopping = false
 
     var body: some View {
         let s = model.filmStatus
         VStack(alignment: .leading, spacing: 24) {
-            Text(model.source?.name ?? "").font(.headline).lineLimit(1).truncationMode(.middle)
+            if waiting > 0 { Text("После него в очереди: \(waiting)").foregroundStyle(.secondary).monospacedDigit() }
             Spacer()
             Text(s.fraction, format: .percent.precision(.fractionLength(1)))
                 .font(.system(size: 72, weight: .semibold, design: .rounded))
@@ -39,11 +40,11 @@ struct FilmScreen: View {
                 Text("Держите приложение на экране: свёрнутым приложениям iPhone не даёт GPU. Сделанное сохраняется.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
-            Button { model.watch() } label: {
-                Label(model.canWatch ? "Смотреть" : "Смотреть можно после первого сегмента", systemImage: "play.fill")
-                    .font(.headline).foregroundStyle(model.canWatch ? .black : .secondary).frame(maxWidth: .infinity)
+            Button { model.watch(item.id) } label: {
+                Label(canWatch ? "Смотреть" : "Смотреть можно после первого сегмента", systemImage: "play.fill")
+                    .font(.headline).foregroundStyle(canWatch ? .black : .secondary).frame(maxWidth: .infinity)
             }
-            .buttonStyle(.glassProminent).controlSize(.extraLarge).disabled(!model.canWatch)
+            .buttonStyle(.glassProminent).controlSize(.extraLarge).disabled(!canWatch)
             HStack(spacing: 12) {
                 Button { model.togglePause() } label: {
                     Label(model.filmPaused ? "Продолжить" : "Пауза", systemImage: model.filmPaused ? "play.fill" : "pause.fill").frame(maxWidth: .infinity)
@@ -55,9 +56,13 @@ struct FilmScreen: View {
         }
         .padding(24)
         .confirmationDialog("Остановить обработку?", isPresented: $confirmStop, titleVisibility: .visible) {
-            Button("Остановить") { stopping = true; model.stopFilm() }
+            Button(waiting > 0 ? "Остановить всю очередь" : "Остановить") { stopping = true; model.stopFilm(andContinue: false) }
+            if waiting > 0 { Button("Перейти к следующему фильму") { stopping = true; model.stopFilm(andContinue: true) } }
         } message: { Text("Готовые кадры сохранятся, продолжить можно позже.") }
     }
+
+    private var canWatch: Bool { (model.jobs[item.id]?.framesDone ?? 0) > 0 }
+    private var waiting: Int { model.queue.filter { $0 != item.id }.count }
 
     private var notice: (text: String, icon: String, color: Color)? {
         switch model.filmState {
@@ -75,6 +80,7 @@ struct FilmScreen: View {
 
 struct UnfinishedScreen: View {
     @Environment(AppModel.self) private var model
+    let item: FilmItem
     let job: FilmJob
     @State private var confirmDelete = false
 
@@ -84,22 +90,24 @@ struct UnfinishedScreen: View {
             Text(job.fraction, format: .percent.precision(.fractionLength(1)))
                 .font(.system(size: 72, weight: .semibold, design: .rounded)).monospacedDigit()
             Text("Фильм не закончен").font(.title2.weight(.semibold))
-            Text("\(job.sourceName)\nГотово \(job.framesDone) кадров из \(job.totalFrames), \(job.options.fps) fps")
+            Text("Готово \(job.framesDone) кадров из \(job.totalFrames), \(job.options.fps) fps")
                 .foregroundStyle(.secondary).monospacedDigit()
+            if let error = item.error { Label(error, systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(.orange) }
             Spacer()
-            Button { model.resumeFilm() } label: { Text("Продолжить").font(.headline).foregroundStyle(.black).frame(maxWidth: .infinity) }
+            Button { model.enqueue([item.id]) } label: { Text(model.isBusy ? "В очередь" : "Продолжить").font(.headline).foregroundStyle(.black).frame(maxWidth: .infinity) }
                 .buttonStyle(.glassProminent)
             if job.framesDone > 0 {
-                Button { model.watchUnfinished(job) } label: { Label("Смотреть готовое", systemImage: "play.fill").frame(maxWidth: .infinity) }
+                Button { model.watch(item.id) } label: { Label("Смотреть готовое", systemImage: "play.fill").frame(maxWidth: .infinity) }
                     .buttonStyle(.glass)
             }
             Button(role: .destructive) { confirmDelete = true } label: { Text("Удалить прогресс").frame(maxWidth: .infinity) }
                 .buttonStyle(.glass)
         }
         .controlSize(.extraLarge)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(24)
         .confirmationDialog("Удалить готовые кадры?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Удалить", role: .destructive) { model.discardFilm() }
+            Button("Удалить", role: .destructive) { model.deleteResult(item.id) }
         }
     }
 }

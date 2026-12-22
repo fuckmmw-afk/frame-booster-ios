@@ -3,8 +3,8 @@ import SmoothCore
 import VideoToolbox
 
 /// Всё, что нужно знать об исходнике до запуска.
-struct SourceVideo {
-    let url: URL
+struct SourceVideo: Codable {
+    var url: URL
     let name: String
     let duration: Double
     /// Основная частота, определённая по меткам кадров.
@@ -30,7 +30,7 @@ struct SourceVideo {
         let asset = AVURLAsset(url: url)
         let tracks: [AVAssetTrack]
         do { tracks = try await asset.loadTracks(withMediaType: .video) } catch {
-            throw AppError("iOS не может открыть этот файл. Подходят MP4, MOV и M4V; MKV и WebM нужно сначала перепаковать в MP4.\n(\(error.localizedDescription))")
+            throw AppError("iOS не может открыть этот файл: \(error.localizedDescription)")
         }
         guard let track = tracks.first else { throw AppError("В файле нет видеодорожки.") }
         let (natural, transform, fps, formats) = try await track.load(

@@ -7,3 +7,4 @@
 - iOS 26+, без entitlements, неподписанный IPA собирает GitHub Actions (артефакт `Smooth-unsigned-ipa`).
 - `Core` — расчёт сетки, тесты: `cd ios/Core && swift test`.
 - `App` — приложение; проект создаёт XcodeGen из `project.yml`.
+- `MediaPrep/build-ffmpeg.sh` — сборка урезанного FFmpeg (LGPL, без сети), `App/mediaprep.c` — перекладка MKV, AVI и прочих форматов в MP4.

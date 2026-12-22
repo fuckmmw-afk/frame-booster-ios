@@ -161,7 +161,7 @@ final class TestEnvironment: FilmEnvironment, @unchecked Sendable {
 }
 
 func filmJob(_ source: URL, frames: Int, options: ConvertOptions = ConvertOptions()) -> FilmJob {
-    FilmJob(sourceFile: FilmJob.relative(source), sourceName: "source.mov", folder: "Film-" + UUID().uuidString, options: options,
+    FilmJob(sourceFile: FilmJob.relative(source), sourceName: "source.mov", folder: "Film/" + UUID().uuidString, options: options,
             segmentFrames: frames, totalFrames: 480)
 }
 
@@ -187,7 +187,7 @@ do {
         if n == 4 { first.stop() }
     }
     do { _ = try await first.run(); check(false, "фильм: остановка") } catch { check(error is CancellationError, "фильм: остановлен, \(error)") }
-    var saved = FilmJob.load()!
+    var saved = FilmJob.load(folder: job.folder)!
     check(saved.framesDone > 100 && saved.framesDone < 480 && !saved.reachedEnd, "фильм: сохранено \(saved.framesDone) кадров, сегментов \(saved.segments.count)")
 
     let cut = saved.segments.count > 1 ? saved.segments[1].frames : 0
@@ -224,8 +224,10 @@ do {
     // Повреждённый хвост: последний сегмент пропал с диска.
     try FileManager.default.removeItem(at: saved.url(saved.segments.last!))
     let before = saved.segments.count
-    FilmJob.cleanUp()
-    saved = FilmJob.load()!
+    let junk = saved.folderURL.appendingPathComponent("seg-99999.mov")
+    try Data([1]).write(to: junk)
+    saved = FilmJob.load(folder: job.folder)!
+    check(!FileManager.default.fileExists(atPath: junk.path), "фильм: лишние файлы убраны")
     check(saved.segments.count == before - 1, "фильм: пропавший сегмент будет сделан заново")
 
     let result = try await FilmRunner(job: saved, source: video, environment: TestEnvironment(), onStatus: { _ in }).run()
@@ -239,15 +241,16 @@ do {
     }
     check(worst <= 2.5, "фильм: кадры на местах, отклонение \(worst)")
     let joined = FilmVideoStream()
-    joined.chunks = FilmJob.load()!.chunks
+    joined.chunks = FilmJob.load(folder: job.folder)!.chunks
     joined.seek(to: CMTime(value: 301, timescale: 120))
     var tail = 0
     while let sample = joined.next() { if !FilmVideoStream.isHidden(sample) { tail += 1 } }
     check(tail == 179, "плеер: готовый файл с кадра 301, показано \(tail) из 179")
     let onset = try await audioOnset(result.url)
     check(abs(onset - 2) < 0.015, "фильм: сигнал на \(onset) с, ждали 2,0")
-    check(FilmJob.load()?.result != nil, "фильм: результат переживает перезапуск")
-    FilmJob.delete()
+    check(FilmJob.load(folder: job.folder)?.result != nil, "фильм: результат переживает перезапуск")
+    FilmJob.delete(folder: job.folder)
+    check(FilmJob.load(folder: job.folder) == nil, "фильм: результат удалён")
 
     // Тот же ролик одним сегментом и с уменьшением кадра.
     let small = try await FilmRunner(job: filmJob(source, frames: 100_000, options: ConvertOptions(shortSide: 240)), source: video,
@@ -255,7 +258,6 @@ do {
     let track = try await AVURLAsset(url: small.url).loadTracks(withMediaType: .video)[0]
     let size = try await track.load(.naturalSize)
     check(small.frames == 480 && size.height == 240, "уменьшение: \(size), кадров \(small.frames)")
-    FilmJob.delete()
 }
 
 do {
@@ -285,6 +287,46 @@ do {
     check(passed && waited > 0.9 && waited < 3, String(format: "нагрев: ждал %.1f с и продолжил", waited))
     control.isPaused = true
     check(!control.gate(lastWork: 0, leave: { control.state == .paused }), "пауза: можно выйти")
+}
+// Форматы: настоящие маленькие фильмы разных контейнеров и кодеков.
+do {
+    let folder = URL(fileURLWithPath: CommandLine.arguments[1])
+    for file in try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() {
+        // Имя: ожидание_описание.расширение
+        let expect = file.split(separator: "_")[0]
+        let copy = try WorkFiles.new(name: file)
+        try FileManager.default.copyItem(at: folder.appendingPathComponent(file), to: copy)
+        do {
+            let done = try await MediaPreparer.prepare(copy, name: file, control: .init())
+            let asset = AVURLAsset(url: done.source.url)
+            let audio = try await asset.loadTracks(withMediaType: .audio).count, subs = try await asset.loadTracks(withMediaType: .subtitle).count
+            let video = try await asset.loadTracks(withMediaType: .video)[0]
+            let reader = try AVAssetReader(asset: asset)
+            let out = AVAssetReaderTrackOutput(track: video, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange])
+            reader.add(out); reader.startReading()
+            var frames = 0
+            while let s = out.copyNextSampleBuffer() { if CMSampleBufferGetImageBuffer(s) != nil { frames += 1 } }
+            let kind = !done.replaced ? "native" : done.summary.contains("перекодировано") ? "enc" : "copy"
+            let rate = done.source.fps
+            check(expect != "bad" && (expect == kind || expect == "any") && frames >= 47 && frames <= 51 && abs(rate - (file.contains("film") ? 23.976 : 25)) < 0.1,
+                  "формат \(file): \(kind), \(done.source.codec) \(done.source.width)×\(done.source.height) 10 бит \(done.source.tenBit), \(rate) fps, кадров \(frames), звук \(audio), субтитры \(subs)")
+            if file.contains("e2e") {
+                let job = FilmJob(sourceFile: FilmJob.relative(done.source.url), sourceName: file, folder: "Film/" + UUID().uuidString, options: ConvertOptions(), segmentFrames: 90, totalFrames: 250)
+                let film = try await FilmRunner(job: job, source: done.source, environment: TestEnvironment(), onStatus: { _ in }).run()
+                let result = AVURLAsset(url: film.url)
+                let a = try await result.loadTracks(withMediaType: .audio), s = try await result.loadTracks(withMediaType: .subtitle)
+                let chapters = try await result.loadChapterMetadataGroups(bestMatchingPreferredLanguages: ["ru", "en"]).count
+                let length = try await result.load(.duration).seconds
+                check(a.count == audio && s.count == subs && abs(length - 2) < 0.1, "фильм из \(file): \(length) с, звук \(a.count), субтитры \(s.count), глав \(chapters)")
+            }
+        } catch { check(expect == "bad", "формат \(file): \(error.localizedDescription)") }
+    }
+    let copy = try WorkFiles.new(name: "cancel.avi")
+    try FileManager.default.copyItem(at: folder.appendingPathComponent("enc_xvid_mp3.avi"), to: copy)
+    let control = MediaPreparer.Control()
+    control.onProgress = { _ in control.cancel() }
+    do { _ = try await MediaPreparer.prepare(copy, name: "cancel.avi", control: control); check(false, "формат: отмена") }
+    catch { check(error is CancellationError, "формат: отмена, \(error)") }
 }
 final class Counter: @unchecked Sendable { var value = 0 }
 final class Thermal: @unchecked Sendable { var value = ProcessInfo.ThermalState.nominal }

@@ -2,93 +2,87 @@ import SwiftUI
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
-    @State private var sheet: Sheet?
-    @State private var importProgress: Progress?
-
-    enum Sheet: String, Identifiable { case photos, files, settings; var id: String { rawValue } }
 
     var body: some View {
         @Bindable var model = model
-        NavigationStack {
-            Group {
-                switch model.phase {
-                case .empty: EmptyScreen(pick: { sheet = $0 })
-                case .importing: ImportScreen(progress: importProgress)
-                case .ready:
-                    if let source = model.source { SourceScreen(source: source, pick: { sheet = $0 }).id(source.url) }
-                case .processing: ProcessingScreen()
-                case .film: FilmScreen()
-                case .unfinished(let job): UnfinishedScreen(job: job)
-                case .done(let result):
-                    if let source = model.source { ResultScreen(source: source, result: result) }
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.black.ignoresSafeArea())
-            .navigationTitle("Smooth")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Настройки", systemImage: "gearshape") { sheet = .settings }
-                }
-            }
-        }
-        .sheet(item: $sheet) { item in
-            switch item {
-            case .photos:
-                PhotoVideoPicker(onProgress: { importProgress = $0; model.phase = .importing(nil) }, onPick: model.imported)
-                    .ignoresSafeArea()
-            case .files:
-                FileVideoPicker(onPick: { importProgress = nil; model.imported($0) }).ignoresSafeArea()
-            case .settings: SettingsScreen()
-            }
+        NavigationStack(path: $model.path) {
+            LibraryScreen()
+                .navigationDestination(for: String.self) { FilmDetail(id: $0) }
         }
         .fullScreenCover(item: $model.player) { PlayerScreen(player: $0) }
         .alert("Не получилось", isPresented: Binding(get: { model.alert != nil }, set: { if !$0 { model.alert = nil } })) {
             Button("Понятно", role: .cancel) {}
         } message: { Text(model.alert ?? "") }
+        .onOpenURL { model.path = []; model.addFiles([$0]) }
+        .task { model.start() }
     }
 }
 
-struct PickButtons: View {
-    let pick: (RootView.Sheet) -> Void
+/// Экран одного фильма: что показать, зависит от его состояния.
+struct FilmDetail: View {
+    @Environment(AppModel.self) private var model
+    let id: String
+
     var body: some View {
-        HStack(spacing: 12) {
-            Button { pick(.photos) } label: { Label("Фото", systemImage: "photo").frame(maxWidth: .infinity) }
-            Button { pick(.files) } label: { Label("Файлы", systemImage: "folder").frame(maxWidth: .infinity) }
+        Group {
+            if let item = model.item(id) {
+                switch model.state(of: item) {
+                case .waiting: PrepareScreen(item: item, fraction: nil)
+                case .preparing(let fraction): PrepareScreen(item: item, fraction: fraction)
+                case .failed(let reason): FailedScreen(item: item, reason: reason)
+                case .ready, .queued: if let source = item.source { SourceScreen(item: item, source: source) }
+                case .testing: ProcessingScreen()
+                case .running: FilmScreen(item: item)
+                case .unfinished(let job): UnfinishedScreen(item: item, job: job)
+                case .tested(let result): if let source = item.source { ResultScreen(id: id, source: source, result: result, isFilm: false).id(result.url) }
+                case .done(let result): if let source = item.source { ResultScreen(id: id, source: source, result: result, isFilm: true).id(result.url) }
+                }
+            }
         }
-        .buttonStyle(.glass)
-        .controlSize(.large)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.ignoresSafeArea())
+        .navigationTitle(model.item(id)?.title ?? "")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
-struct EmptyScreen: View {
-    let pick: (RootView.Sheet) -> Void
+struct PrepareScreen: View {
+    let item: FilmItem
+    let fraction: Double?
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Spacer()
-            Text("25 → 120").font(.system(size: 64, weight: .semibold, design: .rounded)).monospacedDigit()
-            Text("Выберите видео, и приложение дорисует недостающие кадры прямо на iPhone.")
-                .font(.title3).foregroundStyle(.secondary)
-            if !EngineSupport.isSupported {
-                Label("Это устройство не поддерживает движок Apple", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-            }
+            if let fraction {
+                Text(fraction, format: .percent.precision(.fractionLength(0)))
+                    .font(.system(size: 72, weight: .semibold, design: .rounded)).monospacedDigit()
+                ProgressView(value: fraction)
+                Text("Готовлю файл").font(.title2.weight(.semibold))
+            } else { Text("Ждёт подготовки").font(.title2.weight(.semibold)) }
+            Text("MKV с H.264 или HEVC просто перекладывается в MP4 без потери качества. Старые форматы вроде Xvid и WMV перекодируются, это дольше. Держите приложение на экране.")
+                .foregroundStyle(.secondary)
             Spacer()
-            PickButtons(pick: pick)
-            Text("MP4, MOV, M4V. Файлы MKV iOS не читает.").font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(24)
     }
 }
 
-struct ImportScreen: View {
-    let progress: Progress?
+struct FailedScreen: View {
+    @Environment(AppModel.self) private var model
+    let item: FilmItem
+    let reason: String
     var body: some View {
-        VStack(spacing: 16) {
-            if let progress { ProgressView(progress).labelsHidden() } else { ProgressView() }
-            Text("Получаю видео. Если оно в iCloud, сначала скачается оригинал.")
-                .multilineTextAlignment(.center).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 16) {
+            Spacer()
+            Image(systemName: "exclamationmark.triangle").font(.system(size: 48)).foregroundStyle(.orange)
+            Text("Файл не открылся").font(.title2.weight(.semibold))
+            Text(reason).foregroundStyle(.secondary).textSelection(.enabled)
+            Spacer()
+            Button { model.retryPrepare(item.id) } label: { Text("Попробовать ещё раз").frame(maxWidth: .infinity) }.buttonStyle(.glass)
+            Button(role: .destructive) { model.delete(item.id) } label: { Text("Удалить").frame(maxWidth: .infinity) }.buttonStyle(.glass)
         }
-        .padding(32)
+        .controlSize(.extraLarge)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(24)
     }
 }

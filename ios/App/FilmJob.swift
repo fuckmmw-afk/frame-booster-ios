@@ -40,46 +40,39 @@ struct FilmJob: Codable {
         url.deletingLastPathComponent().lastPathComponent + "/" + url.lastPathComponent
     }
 
-    // MARK: - Хранение
+    // MARK: - Хранение. Прогресс лежит в папке самого фильма.
 
-    private static let file = WorkFiles.folder.appendingPathComponent("job.json")
+    private static func file(_ folder: String) -> URL { WorkFiles.folder.appendingPathComponent(folder).appendingPathComponent("job.json") }
 
-    func save() throws { try JSONEncoder().encode(self).write(to: Self.file, options: .atomic) }
-
-    static func load() -> FilmJob? {
-        guard let data = try? Data(contentsOf: file), var job = try? JSONDecoder().decode(FilmJob.self, from: data),
-              FileManager.default.fileExists(atPath: job.sourceURL.path) else { return nil }
-        if let result = job.resultFile {
-            if FileManager.default.fileExists(atPath: job.folderURL.appendingPathComponent(result).path) { return job }
-            job.resultFile = nil
-        }
-        // Берём только непрерывную цепочку сегментов, которые действительно лежат на диске.
-        var next: Int64 = 0
-        let valid = job.segments.prefix { segment in
-            guard segment.firstIndex == next, FileManager.default.fileExists(atPath: job.url(segment).path) else { return false }
-            next += Int64(segment.frames)
-            return true
-        }
-        if valid.count != job.segments.count { job.segments = Array(valid); job.reachedEnd = false }
-        return job
+    func save() throws {
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        try JSONEncoder().encode(self).write(to: Self.file(folder), options: .atomic)
     }
 
-    static func delete() {
-        if let data = try? Data(contentsOf: file), let job = try? JSONDecoder().decode(FilmJob.self, from: data) {
-            try? FileManager.default.removeItem(at: job.folderURL)
+    /// Читает прогресс и убирает из папки всё, что в него не вошло.
+    static func load(folder: String) -> FilmJob? {
+        guard let data = try? Data(contentsOf: file(folder)), var job = try? JSONDecoder().decode(FilmJob.self, from: data) else { return nil }
+        job.folder = folder
+        guard FileManager.default.fileExists(atPath: job.sourceURL.path) else { return nil }
+        if let result = job.resultFile, !FileManager.default.fileExists(atPath: job.folderURL.appendingPathComponent(result).path) { job.resultFile = nil }
+        if job.resultFile == nil {
+            // Берём только непрерывную цепочку сегментов, которые действительно лежат на диске.
+            var next: Int64 = 0
+            let valid = job.segments.prefix { segment in
+                guard segment.firstIndex == next, FileManager.default.fileExists(atPath: job.url(segment).path) else { return false }
+                next += Int64(segment.frames)
+                return true
+            }
+            if valid.count != job.segments.count { job.segments = Array(valid); job.reachedEnd = false }
         }
-        try? FileManager.default.removeItem(at: file)
-    }
-
-    /// При запуске чистим всё, кроме файлов незаконченного или несохранённого фильма.
-    static func cleanUp() {
-        // Папка версии 0.1.0.
-        try? FileManager.default.removeItem(at: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Work"))
-        guard let job = load() else { WorkFiles.removeAll(); return }
-        WorkFiles.removeAll(except: ["job.json", job.folder, (job.sourceFile as NSString).deletingLastPathComponent])
-        let known = Set(job.segments.map(\.file) + [job.resultFile].compactMap { $0 })
+        let known = Set(["job.json"] + job.segments.map(\.file) + [job.resultFile].compactMap { $0 })
         for item in (try? FileManager.default.contentsOfDirectory(atPath: job.folderURL.path)) ?? [] where !known.contains(item) {
             try? FileManager.default.removeItem(at: job.folderURL.appendingPathComponent(item))
         }
+        return job
+    }
+
+    static func delete(folder: String) {
+        try? FileManager.default.removeItem(at: WorkFiles.folder.appendingPathComponent(folder))
     }
 }

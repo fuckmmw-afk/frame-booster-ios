@@ -50,6 +50,18 @@ struct SettingsScreen: View {
                 }
 
                 Section {
+                    Toggle("Сразу начинать следующий фильм", isOn: $model.autoNext)
+                    Picker("Перекодирование старых форматов", selection: $model.importQuality) {
+                        Text("Максимум").tag(2.0)
+                        Text("Высокое").tag(1.0)
+                        Text("Компактно").tag(0.5)
+                    }
+                } header: { Text("Библиотека") } footer: {
+                    Text("Перекодируются только форматы, которые iPhone не декодирует сам: Xvid, WMV, MPEG-2, VP8 и другие. H.264 и HEVC из MKV копируются как есть.")
+                }
+
+                Section {
+                    NavigationLink("О приложении") { AboutScreen() }
                     NavigationLink("Журнал") { LogScreen() }
                 }
             }
@@ -91,5 +103,20 @@ struct LogScreen: View {
         let log = RunLog.shared.text
         text = EngineSupport.report + "\n\n" + (log.isEmpty ? "Обработок пока не было." : log)
         copied = false
+    }
+}
+
+struct AboutScreen: View {
+    var body: some View {
+        ScrollView {
+            Text("""
+            Smooth — форк frame-booster (WebberningMoney), лицензия MIT.
+
+            Чтение видеоформатов: библиотеки FFmpeg 8.0.4 (libavformat, libavcodec, libavfilter, libswscale, libswresample, libavutil), лицензия GNU LGPL 2.1 или новее. Исходный код FFmpeg: ffmpeg.org. Исходный код приложения и скрипт сборки FFmpeg: github.com/fuckmmw-afk/frame-booster-ios.
+            """)
+            .font(.callout).textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading).padding()
+        }
+        .navigationTitle("О приложении")
     }
 }

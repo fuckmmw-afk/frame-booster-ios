@@ -51,6 +51,7 @@ struct ConvertResult {
     var reachedEnd = true
     var cuts = 0
     var millisecondsPerPair = 0.0
+    var fps: Int { duration > 0 ? Int((Double(frames) / duration).rounded()) : 0 }
 }
 
 /// Обрабатывает отрезок видео: декодер → движок → кодировщик, каждый в своём потоке.

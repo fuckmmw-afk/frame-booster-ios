@@ -16,7 +16,7 @@ permissions:
 jobs:
   build:
     runs-on: ${{ vars.IOS_RUNNER || 'macos-26-intel' }}
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       DD_DIR: ${{ github.workspace }}-cache/dd
     steps:
@@ -30,6 +30,19 @@ jobs:
 
       - name: Core tests
         run: swift test --package-path ios/Core
+
+      - name: Cache FFmpeg
+        id: ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: ios/ffmpeg
+          key: ffmpeg-${{ runner.arch }}-${{ hashFiles('ios/MediaPrep/build-ffmpeg.sh') }}
+
+      - name: Build FFmpeg
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        run: |
+          ios/MediaPrep/build-ffmpeg.sh macos ios/ffmpeg/macos
+          ios/MediaPrep/build-ffmpeg.sh ios ios/ffmpeg/ios
 
       - name: Pipeline test (stub engine)
         run: ios/PipelineTest/run.sh

@@ -5,33 +5,44 @@ import SwiftUI
 
 @MainActor @Observable
 final class AppModel {
-    enum Phase {
-        case empty
-        case importing(Double?)
+    /// Что сейчас с фильмом. Порядок проверок — в `state(of:)`.
+    enum State {
+        case waiting, preparing(Double), failed(String)
         case ready
-        case processing
-        case film
-        /// Есть незаконченный фильм, ждём решения.
-        case unfinished(FilmJob)
-        case done(ConvertResult)
+        case testing, tested(ConvertResult)
+        case queued(Int), running
+        case unfinished(FilmJob), done(ConvertResult)
     }
+    struct Import: Identifiable { let id = UUID(); var name: String; var progress: Progress? }
 
-    var phase = Phase.empty
-    private(set) var source: SourceVideo?
-    var progress = ConvertProgress()
-    var thermal = ProcessInfo.processInfo.thermalState
-    var startTime = 0.0
-    var alert: String?
-    var savedToPhotos = false
-    var saving = false
+    // Библиотека
+    private(set) var items: [FilmItem] = []
+    private(set) var jobs: [String: FilmJob] = [:]
+    private(set) var imports: [Import] = []
+    var path: [String] = []
+    private(set) var preparing: String?
+    private(set) var prepareFraction = 0.0
 
+    // Очередь
+    private(set) var queue: [String] = [] { didSet { store.set(queue, forKey: "queue") } }
+    private(set) var runningID: String?
     var filmStatus = FilmStatus()
     var filmState = WorkControl.State.running
     var filmPaused = false
-    private(set) var isFilmResult = false
-    private(set) var filmJob: FilmJob?
-    private(set) var isFilmRunning = false
+    private(set) var filmFPS = 120
+
+    // Тест
+    private(set) var testID: String?
+    private(set) var testResult: (id: String, result: ConvertResult)?
+    var progress = ConvertProgress()
+    var startTime = 0.0
+
+    var thermal = ProcessInfo.processInfo.thermalState
+    var alert: String?
+    private(set) var savedToPhotos: Set<URL> = []
+    var saving = false
     var player: FilmPlayer?
+    private(set) var playerID: String?
 
     // Настройки
     /// 0 — как в исходнике.
@@ -47,15 +58,21 @@ final class AppModel {
     var testLength: Double { didSet { store.set(testLength, forKey: "testLength") } }
     var recycleEvery: Double { didSet { store.set(recycleEvery, forKey: "recycleEvery") } }
     var keepAwake: Bool { didSet { store.set(keepAwake, forKey: "keepAwake") } }
+    var autoNext: Bool { didSet { store.set(autoNext, forKey: "autoNext") } }
+    /// Множитель битрейта при перекодировании старых форматов.
+    var importQuality: Double { didSet { store.set(importQuality, forKey: "importQuality") } }
 
     @ObservationIgnored private let store = UserDefaults.standard
     @ObservationIgnored private var converter: ClipConverter?
     @ObservationIgnored private var film: FilmRunner?
+    @ObservationIgnored private var preparer: MediaPreparer.Control?
+    @ObservationIgnored private let screen = ScreenState()
 
     init() {
         store.register(defaults: ["fps": 120, "quality": true, "autoBitrate": true, "megabits": 40.0,
                                   "testLength": 30.0, "recycleEvery": 1200.0, "keepAwake": true,
-                                  "shortSide": 0, "bitrateQuality": 1.0, "detectCuts": true, "cutThreshold": 0.45, "segmentSeconds": 20.0])
+                                  "shortSide": 0, "bitrateQuality": 1.0, "detectCuts": true, "cutThreshold": 0.45, "segmentSeconds": 20.0,
+                                  "autoNext": true, "importQuality": 1.0])
         fps = store.integer(forKey: "fps")
         quality = store.bool(forKey: "quality")
         autoBitrate = store.bool(forKey: "autoBitrate")
@@ -68,11 +85,155 @@ final class AppModel {
         detectCuts = store.bool(forKey: "detectCuts")
         cutThreshold = store.double(forKey: "cutThreshold")
         segmentSeconds = store.double(forKey: "segmentSeconds")
-        FilmJob.cleanUp()
-        if let job = FilmJob.load() { restore(job) }
+        autoNext = store.bool(forKey: "autoNext")
+        importQuality = store.double(forKey: "importQuality")
+
+        items = FilmItem.loadAll()
+        for item in items { jobs[item.id] = FilmJob.load(folder: item.jobFolder) }
+        // Очередь после перезапуска ждёт кнопки: сразу греть телефон никто не просил.
+        queue = (store.stringArray(forKey: "queue") ?? []).filter { id in jobs[id]?.result == nil && item(id)?.source != nil }
     }
 
-    var problem: String? { source?.problem(targetFPS: fps, shortSide: shortSide == 0 ? nil : shortSide) }
+    /// Первый показ экрана: до него UIApplication ещё нет.
+    func start() {
+        guard !started else { return }
+        started = true
+        prepareNext()
+    }
+    @ObservationIgnored private var started = false
+
+    // MARK: - Библиотека
+
+    func item(_ id: String) -> FilmItem? { items.first { $0.id == id } }
+
+    private func change(_ id: String, _ edit: (inout FilmItem) -> Void) {
+        guard let n = items.firstIndex(where: { $0.id == id }) else { return }
+        edit(&items[n])
+        items[n].save()
+    }
+
+    func state(of item: FilmItem) -> State {
+        let id = item.id
+        if runningID == id { return .running }
+        if testID == id { return .testing }
+        if let failure = item.failure { return .failed(failure) }
+        if item.source == nil { return preparing == id ? .preparing(prepareFraction) : .waiting }
+        if let testResult, testResult.id == id { return .tested(testResult.result) }
+        if let place = queue.firstIndex(of: id) { return .queued(place + 1) }
+        guard let job = jobs[id] else { return .ready }
+        return job.result.map(State.done) ?? .unfinished(job)
+    }
+
+    var isBusy: Bool { runningID != nil || testID != nil }
+
+    /// Файлы уже лежат в личных папках внутри `Work`.
+    func add(_ url: URL, name: String) {
+        let item = FilmItem(id: url.deletingLastPathComponent().lastPathComponent, name: name, file: url.lastPathComponent)
+        item.save()
+        items.insert(item, at: 0)
+        if started { prepareNext() }
+    }
+
+    func addFiles(_ urls: [URL]) {
+        var failed: [String] = []
+        for url in urls {
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            do { add(try WorkFiles.take(url), name: url.lastPathComponent) } catch {
+                failed.append("\(url.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+        if !failed.isEmpty { alert = failed.joined(separator: "\n") }
+    }
+
+    /// Видео из Фото забираем по одному: из iCloud они могут скачиваться долго.
+    func addPhotos(_ providers: [NSItemProvider]) {
+        let rows = providers.map { Import(name: $0.suggestedName ?? "Видео из Фото") }
+        imports += rows
+        Task {
+            var failed: [String] = []
+            for (row, provider) in zip(rows, providers) {
+                do {
+                    let (url, name) = try await PhotoVideoPicker.load(provider) { progress in
+                        Task { @MainActor in
+                            guard let n = self.imports.firstIndex(where: { $0.id == row.id }) else { return }
+                            self.imports[n].progress = progress
+                        }
+                    }
+                    add(url, name: name)
+                } catch { failed.append("\(row.name): \(error.localizedDescription)") }
+                imports.removeAll { $0.id == row.id }
+            }
+            if !failed.isEmpty { alert = "Фото не отдали видео.\n" + failed.joined(separator: "\n") }
+        }
+    }
+
+    func delete(_ id: String) {
+        guard runningID != id, testID != id, let item = item(id) else { return }
+        if preparing == id { preparer?.cancel() }
+        queue.removeAll { $0 == id }
+        if testResult?.id == id { dropTest() }
+        path.removeAll { $0 == id }
+        jobs[id] = nil
+        items.removeAll { $0.id == id }
+        item.delete()
+        RunLog.shared.add("Удалён \(item.name)")
+    }
+
+    /// Удаляет готовое или незаконченное, сам фильм остаётся.
+    func deleteResult(_ id: String) {
+        guard runningID != id, let item = item(id) else { return }
+        FilmJob.delete(folder: item.jobFolder)
+        jobs[id] = nil
+        queue.removeAll { $0 == id }
+    }
+
+    // MARK: - Подготовка файлов
+
+    func retryPrepare(_ id: String) { change(id) { $0.failure = nil }; prepareNext() }
+
+    private func prepareNext() {
+        guard preparing == nil, let item = items.last(where: { $0.source == nil && $0.failure == nil }) else { return updateIdle() }
+        let id = item.id, control = MediaPreparer.Control(), screen = screen
+        control.hold = { screen.isBackground }
+        control.onProgress = { [weak self] fraction in Task { @MainActor in if self?.preparing == id { self?.prepareFraction = fraction } } }
+        preparing = id
+        prepareFraction = 0
+        preparer = control
+        updateIdle()
+        let quality = importQuality
+        Task {
+            let began = Date()
+            var attempts = 0
+            while true {
+                let visits = screen.visits
+                do {
+                    let done = try await Task.detached(priority: .userInitiated) {
+                        try await MediaPreparer.prepare(item.fileURL, name: item.name, quality: quality, control: control)
+                    }.value
+                    guard self.item(id) != nil else { break }   // удалили, пока готовили
+                    change(id) { $0.file = done.source.url.lastPathComponent; $0.source = done.source; $0.warning = done.warning }
+                    if done.replaced { try? FileManager.default.removeItem(at: item.fileURL) }
+                    let source = done.source
+                    RunLog.shared.add("Открыто \(item.name) за \(Date().timeIntervalSince(began).clock): \(done.summary); \(source.width)×\(source.height), определено \(source.rateText), в заголовке \(String(format: "%.3f", source.averageFPS))")
+                    await self.item(id)?.makePoster()
+                    change(id) { _ in }
+                } catch {
+                    if error is CancellationError || self.item(id) == nil { break }
+                    // Свёрнутому приложению iPhone отключает кодировщик, это не ошибка файла.
+                    if screen.visits != visits, attempts < 3 { attempts += 1; continue }
+                    RunLog.shared.add("Не открыто \(item.name): \(error.localizedDescription)")
+                    change(id) { $0.failure = error.localizedDescription }
+                }
+                break
+            }
+            preparing = nil
+            preparer = nil
+            prepareNext()
+        }
+    }
+
+    func problem(_ source: SourceVideo) -> String? { source.problem(targetFPS: fps, shortSide: shortSide == 0 ? nil : shortSide) }
 
     private var options: ConvertOptions {
         ConvertOptions(fps: fps, quality: quality, bitrate: autoBitrate ? nil : Int(megabits * 1_000_000), bitrateQuality: bitrateQuality,
@@ -90,8 +251,7 @@ final class AppModel {
         let bytes: Int
     }
 
-    var estimate: Estimate? {
-        guard let source else { return nil }
+    func estimate(_ source: SourceVideo) -> Estimate {
         let size = processingSize(width: source.width, height: source.height, shortSide: shortSide == 0 ? nil : shortSide)
         let bitrate = autoBitrate ? automaticBitrate(width: size.width, height: size.height, fps: fps, quality: bitrateQuality) : Int(megabits * 1_000_000)
         let speeds = store.dictionary(forKey: "speeds") as? [String: Double] ?? [:]
@@ -119,108 +279,72 @@ final class AppModel {
         store.set(speeds, forKey: "speeds")
     }
 
-    // MARK: - Импорт
+    // MARK: - Очередь
 
-    func imported(_ result: Result<(url: URL, name: String), Error>) {
-        switch result {
-        case .failure(let error):
-            phase = source == nil ? .empty : .ready
-            alert = "Не удалось получить видео: \(error.localizedDescription)"
-        case .success(let file):
-            Task {
-                do {
-                    let video = try await SourceVideo.load(url: file.url, name: file.name)
-                    dropResult()
-                    WorkFiles.remove(source?.url)
-                    source = video
-                    startTime = 0
-                    RunLog.shared.add("Открыто \(video.name): определено \(video.rateText), в заголовке \(String(format: "%.3f", video.averageFPS))")
-                    phase = .ready
-                } catch {
-                    WorkFiles.remove(file.url)
-                    phase = source == nil ? .empty : .ready
-                    alert = error.localizedDescription
-                }
+    /// Фильмы, которые можно поставить в очередь одной кнопкой.
+    var candidates: [FilmItem] {
+        items.reversed().filter { item in
+            guard let source = item.source else { return false }
+            switch state(of: item) {
+            case .ready: return problem(source) == nil
+            case .unfinished: return true
+            default: return false
             }
         }
     }
 
-    private func dropResult() {
-        guard case .done(let result) = phase else { return }
-        if isFilmResult { FilmJob.delete() } else { WorkFiles.remove(result.url) }
-        isFilmResult = false
-    }
-
-    // MARK: - Фильм
-
-    func startFilm() {
-        guard let source, problem == nil else { return }
-        do {
-            FilmJob.delete()
-            let folder = "Film-" + UUID().uuidString
-            let job = FilmJob(sourceFile: FilmJob.relative(source.url), sourceName: source.name, folder: folder, options: options,
-                              segmentFrames: max(5, Int(segmentSeconds)) * fps,
-                              totalFrames: Int((source.duration * Double(fps)).rounded(.up)))
-            try job.save()
-            runFilm(job, source: source)
-        } catch { alert = error.localizedDescription }
-    }
-
-    func resumeFilm() {
-        guard case .unfinished(let job) = phase else { return }
-        Task {
-            do {
-                let video: SourceVideo
-                if let source { video = source } else { video = try await SourceVideo.load(url: job.sourceURL, name: job.sourceName) }
-                source = video
-                runFilm(job, source: video)
-            } catch { alert = error.localizedDescription }
+    func enqueue(_ ids: [String]) {
+        for id in ids where !queue.contains(id) && item(id)?.source != nil {
+            // Незаконченный фильм продолжается со своими прежними настройками.
+            change(id) { $0.options = jobs[id]?.options ?? options; $0.error = nil }
+            queue.append(id)
         }
+        runNext()
     }
 
-    func discardFilm() {
-        FilmJob.delete()
-        phase = source == nil ? .empty : .ready
-        if source == nil { WorkFiles.removeAll() }
+    func dequeue(_ id: String) { if runningID != id { queue.removeAll { $0 == id } } }
+
+    /// Начать с этого фильма, остальные подождут.
+    func runFirst(_ id: String) {
+        guard let place = queue.firstIndex(of: id), runningID == nil else { return }
+        queue.move(fromOffsets: [place], toOffset: 0)
+        runNext()
     }
 
-    private func restore(_ job: FilmJob) {
-        guard let result = job.result else { phase = .unfinished(job); return }
-        phase = .importing(nil)
-        Task {
-            do {
-                source = try await SourceVideo.load(url: job.sourceURL, name: job.sourceName)
-                fps = job.options.fps
-                isFilmResult = true
-                filmJob = job
-                phase = .done(result)
-            } catch {
-                phase = .unfinished(job)
-                alert = error.localizedDescription
-            }
+    func runNext() {
+        guard !isBusy, let id = queue.first else { return updateIdle() }
+        guard let item = item(id), let source = item.source else { queue.removeFirst(); return runNext() }
+        let options = item.options ?? options
+        let job = jobs[id] ?? FilmJob(sourceFile: FilmJob.relative(source.url), sourceName: source.name, folder: item.jobFolder, options: options,
+                                      segmentFrames: max(5, Int(segmentSeconds)) * options.fps,
+                                      totalFrames: Int((source.duration * Double(options.fps)).rounded(.up)))
+        do { try job.save() } catch {
+            queue.removeFirst()
+            alert = "\(item.title): \(error.localizedDescription)"
+            return runNext()
         }
+        run(job, id: id, source: source)
     }
 
-    private func runFilm(_ job: FilmJob, source: SourceVideo) {
+    private func run(_ job: FilmJob, id: String, source: SourceVideo) {
         let background = BackgroundWork()
         let runner = FilmRunner(job: job, source: source, environment: background) { [weak self] status in
             background.report(status)
-            Task { @MainActor in self?.filmStatus = status }
+            Task { @MainActor in if self?.runningID == id { self?.filmStatus = status } }
         } onJob: { [weak self] job in
             Task { @MainActor in
-                self?.filmJob = job
-                self?.player?.update(job)
+                guard let self, self.runningID == id else { return }
+                self.jobs[id] = job
+                if self.playerID == id { self.player?.update(job) }
             }
         }
-        filmJob = job
-        isFilmRunning = true
+        jobs[id] = job
+        runningID = id
         film = runner
+        filmFPS = job.options.fps
         filmStatus = FilmStatus(framesDone: job.framesDone, totalFrames: job.totalFrames)
         filmPaused = false
-        savedToPhotos = false
-        fps = job.options.fps
-        phase = .film
-        UIApplication.shared.isIdleTimerDisabled = keepAwake
+        updateIdle()
         background.start(title: source.name)
 
         // Нагрев и паузы меняются и тогда, когда кадры не идут.
@@ -232,58 +356,64 @@ final class AppModel {
             }
         }
         Task {
+            var goOn = autoNext
             do {
-                let result = try await Task.detached(priority: .userInitiated) { try await runner.run() }.value
+                _ = try await Task.detached(priority: .userInitiated) { try await runner.run() }.value
                 background.finish(success: true)
-                isFilmResult = true
-                phase = .done(result)
+                jobs[id] = runner.job
             } catch {
                 background.finish(success: false)
-                phase = .unfinished(FilmJob.load() ?? runner.job)
-                if !(error is CancellationError) {
-                    RunLog.shared.add("ОШИБКА: \(error.localizedDescription)")
-                    alert = error.localizedDescription
+                jobs[id] = FilmJob.load(folder: job.folder) ?? runner.job
+                if error is CancellationError { goOn = nextAfterStop } else {
+                    RunLog.shared.add("ОШИБКА: \(source.name): \(error.localizedDescription)")
+                    change(id) { $0.error = error.localizedDescription }
+                    alert = "\((source.name as NSString).deletingPathExtension): \(error.localizedDescription)"
+                    if WorkFiles.freeSpace < 3_000_000_000 { goOn = false }   // следующему тоже не хватит
                 }
             }
+            if playerID == id, let job = jobs[id] { player?.update(job) }
             watcher.cancel()
             film = nil
-            isFilmRunning = false
-            UIApplication.shared.isIdleTimerDisabled = false
+            runningID = nil
+            queue.removeAll { $0 == id }
+            if goOn { runNext() } else { updateIdle() }
         }
     }
 
     func togglePause() {
         filmPaused.toggle()
         film?.control.isPaused = filmPaused
-        UIApplication.shared.isIdleTimerDisabled = keepAwake && !filmPaused
+        updateIdle()
     }
 
-    func stopFilm() { film?.stop() }
+    @ObservationIgnored private var nextAfterStop = false
+
+    func stopFilm(andContinue: Bool) {
+        nextAfterStop = andContinue
+        film?.stop()
+    }
+
+    private func updateIdle() {
+        let working = (runningID != nil && !filmPaused) || testID != nil || preparing != nil
+        UIApplication.shared.isIdleTimerDisabled = keepAwake && working
+    }
 
     // MARK: - Просмотр
 
-    var canWatch: Bool { (filmJob?.framesDone ?? 0) > 0 }
-
-    func watch() {
-        guard let source, let filmJob, filmJob.framesDone > 0 else { return }
-        player = FilmPlayer(source: source, job: filmJob)
+    func watch(_ id: String) {
+        guard let source = item(id)?.source, let job = jobs[id], job.framesDone > 0 else { return }
+        playerID = id
+        player = FilmPlayer(source: source, job: job)
     }
 
-    /// Незаконченный фильм с прошлого запуска: исходник ещё не прочитан.
-    func watchUnfinished(_ job: FilmJob) {
-        Task {
-            do {
-                if source == nil { source = try await SourceVideo.load(url: job.sourceURL, name: job.sourceName) }
-                filmJob = job
-                watch()
-            } catch { alert = error.localizedDescription }
-        }
-    }
+    /// Фильм в плеере прямо сейчас обрабатывается.
+    var isPlayerFilmRunning: Bool { playerID != nil && playerID == runningID }
 
-    // MARK: - Обработка
+    // MARK: - Тест
 
-    func runTest() {
-        guard let source, problem == nil else { return }
+    func runTest(_ id: String) {
+        guard !isBusy, let source = item(id)?.source, problem(source) == nil else { return }
+        dropTest()
         let output: URL
         do {
             let base = (source.name as NSString).deletingPathExtension
@@ -299,33 +429,31 @@ final class AppModel {
         }
         self.converter = converter
         progress = ConvertProgress()
-        savedToPhotos = false
-        phase = .processing
-        UIApplication.shared.isIdleTimerDisabled = keepAwake
+        testID = id
+        updateIdle()
 
         Task {
             do {
                 let result = try await Task.detached(priority: .userInitiated) { try await converter.run() }.value
                 remember(result, source: source, options: options)
-                isFilmResult = false
-                phase = .done(result)
+                testResult = (id, result)
             } catch {
-                phase = .ready
                 WorkFiles.remove(output)
                 if !(error is CancellationError) {
                     alert = error.localizedDescription + "\n\nПодробности: Настройки → Журнал."
                 }
             }
             self.converter = nil
-            UIApplication.shared.isIdleTimerDisabled = false
+            testID = nil
+            updateIdle()
         }
     }
 
-    func cancel() { converter?.cancel() }
+    func cancelTest() { converter?.cancel() }
 
-    func backToSource() {
-        dropResult()
-        phase = .ready
+    func dropTest() {
+        WorkFiles.remove(testResult?.result.url)
+        testResult = nil
     }
 
     // MARK: - Сохранение
@@ -341,7 +469,7 @@ final class AppModel {
             }
             do {
                 try await Self.addToLibrary(url)
-                savedToPhotos = true
+                savedToPhotos.insert(url)
             } catch { alert = "Фото не приняли файл: \(error.localizedDescription)" }
         }
     }
@@ -349,6 +477,26 @@ final class AppModel {
     nonisolated private static func addToLibrary(_ url: URL) async throws {
         try await PHPhotoLibrary.shared().performChanges {
             PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: url, options: nil)
+        }
+    }
+}
+
+/// Свёрнуто ли приложение. Читается с рабочих потоков.
+final class ScreenState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var background = false
+    private var count = 0
+    var isBackground: Bool { lock.withLock { background } }
+    /// Сколько раз приложение сворачивали.
+    var visits: Int { lock.withLock { count } }
+
+    @MainActor init() {
+        let center = NotificationCenter.default
+        _ = center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { [weak self] _ in
+            self?.lock.withLock { self?.background = true; self?.count += 1 }
+        }
+        _ = center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil) { [weak self] _ in
+            self?.lock.withLock { self?.background = false }
         }
     }
 }

@@ -3,15 +3,15 @@ import SwiftUI
 
 struct SourceScreen: View {
     @Environment(AppModel.self) private var model
+    let item: FilmItem
     let source: SourceVideo
-    let pick: (RootView.Sheet) -> Void
     @State private var player: AVPlayer
     @State private var custom = false
     @State private var confirmFilm = false
 
-    init(source: SourceVideo, pick: @escaping (RootView.Sheet) -> Void) {
+    init(item: FilmItem, source: SourceVideo) {
+        self.item = item
         self.source = source
-        self.pick = pick
         _player = State(initialValue: AVPlayer(url: source.url))
     }
 
@@ -27,7 +27,7 @@ struct SourceScreen: View {
                     .clipShape(.rect(cornerRadius: 16))
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(source.name).font(.headline).lineLimit(1).truncationMode(.middle)
+                    Text(source.name).font(.headline).lineLimit(2).truncationMode(.middle)
                     Text(info).font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
                 }
 
@@ -92,40 +92,56 @@ struct SourceScreen: View {
                     }
                 }
 
-                if let problem = model.problem {
+                if let warning = item.warning {
+                    Label(warning, systemImage: "info.circle").font(.subheadline).foregroundStyle(.secondary)
+                }
+                if let error = item.error {
+                    Label(error, systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(.orange)
+                }
+                if let problem {
                     Label(problem, systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(.orange)
                 }
-
-                PickButtons(pick: pick)
             }
+            .disabled(model.queue.contains(item.id))   // настройки фиксируются при постановке в очередь
             .padding(20)
         }
         .safeAreaInset(edge: .bottom) {
             HStack(spacing: 12) {
-                Button { model.runTest() } label: {
-                    Text("Тест \(Int(min(model.testLength, source.duration).rounded())) с").font(.headline).frame(maxWidth: .infinity)
+                if let place = model.queue.firstIndex(of: item.id) {
+                    Button { model.dequeue(item.id) } label: { Text("Убрать из очереди").frame(maxWidth: .infinity) }.buttonStyle(.glass)
+                    if !model.isBusy {
+                        Button { model.runFirst(item.id) } label: {
+                            Text(place == 0 ? "Начать" : "Начать с него").font(.headline).foregroundStyle(.black).frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.glassProminent)
+                    }
+                } else {
+                    Button { model.runTest(item.id) } label: {
+                        Text("Тест \(Int(min(model.testLength, source.duration).rounded())) с").font(.headline).frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glass).disabled(model.isBusy)
+                    Button { if model.isBusy { model.enqueue([item.id]) } else { confirmFilm = true } } label: {
+                        Text(model.isBusy ? "В очередь" : "Всё видео").font(.headline).foregroundStyle(.black).frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glassProminent)
                 }
-                .buttonStyle(.glass)
-                Button { confirmFilm = true } label: {
-                    Text("Всё видео").font(.headline).foregroundStyle(.black).frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glassProminent)
             }
             .controlSize(.extraLarge)
-            .disabled(model.problem != nil)
+            .disabled(problem != nil)
             .padding(.horizontal, 20).padding(.bottom, 8)
         }
         .confirmationDialog("Обработать всё видео?", isPresented: $confirmFilm, titleVisibility: .visible) {
-            Button("Начать") { model.startFilm() }
+            Button("Начать") { model.enqueue([item.id]) }
         } message: {
             Text(forecast + "\n\nПоставьте iPhone на зарядку и снимите чехол. Работу можно прервать и продолжить в любой момент.")
         }
         .onAppear {
             custom = ![60, 90, 120].contains(model.fps)
-            model.startTime = min(model.startTime, lastStart)
+            model.startTime = 0
             seek()
         }
         .onChange(of: model.startTime) { seek() }
+        .onDisappear { player.pause() }
     }
 
     private func seek() {
@@ -133,10 +149,11 @@ struct SourceScreen: View {
         player.seek(to: CMTime(seconds: model.startTime, preferredTimescale: 600), toleranceBefore: slack, toleranceAfter: slack)
     }
 
-    private var tight: Bool { model.estimate.map { $0.bytes * 2 + 3_000_000_000 > WorkFiles.freeSpace } ?? false }
+    private var problem: String? { model.problem(source) }
+    private var tight: Bool { model.estimate(source).bytes * 2 + 3_000_000_000 > WorkFiles.freeSpace }
 
     private var forecast: String {
-        guard let e = model.estimate else { return "" }
+        let e = model.estimate(source)
         let time: String
         if let seconds = e.seconds {
             let value = Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated, maximumUnitCount: 2))
