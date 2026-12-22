@@ -299,8 +299,11 @@ final class AppModel {
             change(id) { $0.options = jobs[id]?.options ?? options; $0.error = nil }
             queue.append(id)
         }
+        runAfterTest = testID != nil
         runNext()
     }
+
+    @ObservationIgnored private var runAfterTest = false
 
     func dequeue(_ id: String) { if runningID != id { queue.removeAll { $0 == id } } }
 
@@ -445,7 +448,7 @@ final class AppModel {
             }
             self.converter = nil
             testID = nil
-            updateIdle()
+            if runAfterTest { runAfterTest = false; runNext() } else { updateIdle() }
         }
     }
 
