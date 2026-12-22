@@ -121,7 +121,7 @@ final class FilmPlayer: Identifiable {
         audioFeed.stop()
         let renderer = layer.sampleBufferRenderer, waits = waits, place = position.clock
         Task {
-            guard let m = await renderer.videoPerformanceMetrics() else { return }
+            guard let m = await renderer.videoPerformanceMetrics else { return }
             RunLog.shared.add("Плеер: показано до \(place), кадров \(m.totalNumberOfFrames), пропущено \(m.numberOfDroppedFrames), ожиданий \(waits)")
         }
     }
