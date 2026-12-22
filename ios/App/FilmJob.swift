@@ -73,6 +73,8 @@ struct FilmJob: Codable {
 
     /// При запуске чистим всё, кроме файлов незаконченного или несохранённого фильма.
     static func cleanUp() {
+        // Папка версии 0.1.0.
+        try? FileManager.default.removeItem(at: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Work"))
         guard let job = load() else { WorkFiles.removeAll(); return }
         WorkFiles.removeAll(except: ["job.json", job.folder, (job.sourceFile as NSString).deletingLastPathComponent])
         let known = Set(job.segments.map(\.file) + [job.resultFile].compactMap { $0 })

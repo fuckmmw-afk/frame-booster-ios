@@ -171,12 +171,26 @@ do {
     let env = TestEnvironment()
     let first = FilmRunner(job: job, source: video, environment: env, onStatus: { _ in })
     env.onStart = { n, converter in
-        if n == 2 { converter.finishEarly() }
+        guard n == 2 else { return first.control.thermalState = { .nominal } }
+        // «Свернули приложение» ровно на 12-й проверке шлагбаума, то есть посреди сегмента.
+        let calls = Counter()
+        first.control.thermalState = {
+            calls.value += 1
+            if calls.value == 12 { converter.finishEarly() }
+            return .nominal
+        }
+    }
+    let stopper = env.onStart!
+    env.onStart = { n, converter in
+        stopper(n, converter)
         if n == 4 { first.stop() }
     }
     do { _ = try await first.run(); check(false, "фильм: остановка") } catch { check(error is CancellationError, "фильм: остановлен, \(error)") }
     var saved = FilmJob.load()!
     check(saved.framesDone > 100 && saved.framesDone < 480 && !saved.reachedEnd, "фильм: сохранено \(saved.framesDone) кадров, сегментов \(saved.segments.count)")
+
+    let cut = saved.segments.count > 1 ? saved.segments[1].frames : 0
+    check(cut > 0 && cut < 77, "фильм: досрочно закрытый сегмент сохранил \(cut) кадров из 77")
 
     // Повреждённый хвост: последний сегмент пропал с диска.
     try FileManager.default.removeItem(at: saved.url(saved.segments.last!))
@@ -237,6 +251,7 @@ do {
     control.isPaused = true
     check(!control.gate(lastWork: 0, leave: { control.state == .paused }), "пауза: можно выйти")
 }
+final class Counter: @unchecked Sendable { var value = 0 }
 final class Thermal: @unchecked Sendable { var value = ProcessInfo.ThermalState.nominal }
 
 print(failures == 0 ? "PIPELINE OK" : "PIPELINE FAILED \(failures)")
