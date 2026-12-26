@@ -7,6 +7,12 @@ struct LinkImportScreen: View {
     @State private var address = ""
     @State private var message: String?
     @State private var download: Task<Void, Never>?
+    private struct Page: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
+    @State private var browser: Page?
+    @State private var status = "Загружаю…"
     @State private var files = false
 
     var body: some View {
@@ -18,14 +24,18 @@ struct LinkImportScreen: View {
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .disabled(download != nil)
                 } footer: {
-                    Text("Вставьте ссылку на видеофайл или страницу с открытой ссылкой на видео. Перед обработкой файл загрузится целиком.")
+                    Text("Вставьте HTTPS-ссылку на файл или открытую запись M3U8. Для сайтов с плеером откройте браузер и запустите видео. Перед обработкой файл загрузится целиком.")
                 }
                 if let message { Text(message) }
                 if download != nil {
-                    ProgressView("Загружаю…")
+                    ProgressView(status)
                     Button("Остановить", role: .destructive) { download?.cancel() }
                 } else {
                     Button("Загрузить", action: start).disabled(address.isEmpty)
+                    Button("Открыть в браузере", systemImage: "safari") {
+                        do { browser = Page(url: try VideoLink.parse(address)) }
+                        catch { message = error.localizedDescription }
+                    }.disabled(address.isEmpty)
                     Button("Выбрать из Файлов") { files = true }
                 }
             }
@@ -34,6 +44,13 @@ struct LinkImportScreen: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Закрыть") { download?.cancel(); dismiss() }
+                }
+            }
+            .fullScreenCover(item: $browser) { page in
+                VideoBrowser(url: page.url) { link in
+                    address = link.absoluteString
+                    message = "Проверьте ссылку и нажмите «Загрузить»."
+                    browser = nil
                 }
             }
             .sheet(isPresented: $files) {
@@ -48,6 +65,7 @@ struct LinkImportScreen: View {
 
     private func start() {
         message = nil
+        status = "Загружаю…"
         download = Task { @MainActor in
             defer { download = nil }
             do {
@@ -68,6 +86,14 @@ struct LinkImportScreen: View {
                     message = "На странице найдена ссылка. Проверьте адрес и нажмите «Загрузить»."
                     return
                 }
+                if try HLSImport.matches(temp, url: final, mime: mime) {
+                    let file = try await HLSImport.save(temp, base: final, session: session) { status = $0 }
+                    if Task.isCancelled { WorkFiles.remove(file); return }
+                    let title = final.deletingPathExtension().lastPathComponent
+                    model.add(file, name: (title.isEmpty ? "Видео" : title) + "." + file.pathExtension)
+                    dismiss()
+                    return
+                }
                 let name = http.suggestedFilename ?? final.lastPathComponent
                 let ext = try VideoLink.fileExtension(mime: mime, name: name)
                 let file = try WorkFiles.new(name: "source." + ext)
@@ -82,7 +108,7 @@ struct LinkImportScreen: View {
     }
 }
 
-private final class HTTPSRedirects: NSObject, URLSessionTaskDelegate {
+final class HTTPSRedirects: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
                     completionHandler: @escaping (URLRequest?) -> Void) {

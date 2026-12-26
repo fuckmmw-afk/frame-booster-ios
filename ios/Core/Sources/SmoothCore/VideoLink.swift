@@ -9,7 +9,7 @@ public enum VideoLink {
             case .invalid: return "Нужна ссылка HTTPS без логина и пароля."
             case .kinopoisk: return "Это страница Кинопоиска. Smooth не получает из плеера кадры для обработки. Если у вас есть видеофайл без защиты, выберите его в Файлах."
             case .youtube: return "Это страница YouTube. Для обработки своего ролика скачайте MP4 из YouTube Studio и выберите его в Файлах."
-            case .playlist: return "Это потоковый плейлист. Для обработки нужен отдельный видеофайл."
+            case .playlist: return "Из плейлистов поддерживаются открытые M3U8 с готовой записью."
             case .page: return "На странице не найдена доступная ссылка на видео. Вставьте прямую ссылку на файл."
             case .unsupported: return "По ссылке нет поддерживаемого видеофайла."
             case .http(let code): return "Сервер ответил кодом \(code). Проверьте доступ и срок действия ссылки."
@@ -26,7 +26,7 @@ public enum VideoLink {
         func matches(_ name: String) -> Bool { domain == name || domain.hasSuffix("." + name) }
         if matches("kinopoisk.ru") || matches("kinopoisk.com") { throw Problem.kinopoisk }
         if matches("youtube.com") || matches("youtu.be") || matches("youtube-nocookie.com") { throw Problem.youtube }
-        if ["m3u8", "m3u", "mpd"].contains(url.pathExtension.lowercased()) { throw Problem.playlist }
+        if ["m3u", "mpd"].contains(url.pathExtension.lowercased()) { throw Problem.playlist }
         return url
     }
 

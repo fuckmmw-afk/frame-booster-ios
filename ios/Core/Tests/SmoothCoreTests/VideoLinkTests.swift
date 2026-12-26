@@ -6,7 +6,7 @@ final class VideoLinkTests: XCTestCase {
         for (link, problem) in [
             ("https://hd.kinopoisk.ru/film/405c5c901471046aa9f7fd9936fd344b?from_block=kp-button-online&playingContentId=405c5c901471046aa9f7fd9936fd344b&watch=", VideoLink.Problem.kinopoisk),
             ("https://m.youtube.com/watch?v=abc", .youtube), ("https://youtu.be/abc", .youtube),
-            ("https://host.test/live.M3U8?t=1", .playlist), ("file:///tmp/a.mp4", .invalid),
+            ("https://host.test/live.MPD?t=1", .playlist), ("file:///tmp/a.mp4", .invalid),
             ("https://user:pass@host.test/movie", .invalid), ("http://host.test/movie", .invalid)
         ] {
             XCTAssertThrowsError(try VideoLink.parse(link)) { XCTAssertEqual($0 as? VideoLink.Problem, problem) }
