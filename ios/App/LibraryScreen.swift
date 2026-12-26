@@ -5,7 +5,7 @@ struct LibraryScreen: View {
     @State private var sheet: Sheet?
     @State private var deleting: FilmItem?
 
-    enum Sheet: String, Identifiable { case photos, files, settings; var id: String { rawValue } }
+    enum Sheet: String, Identifiable { case photos, files, settings, link; var id: String { rawValue } }
 
     var body: some View {
         Group {
@@ -22,6 +22,7 @@ struct LibraryScreen: View {
                     Menu("Добавить", systemImage: "plus") {
                         Button("Из Файлов", systemImage: "folder") { sheet = .files }
                         Button("Из Фото", systemImage: "photo") { sheet = .photos }
+                        Button("По ссылке", systemImage: "link") { sheet = .link }
                     }
                 }
             }
@@ -31,6 +32,7 @@ struct LibraryScreen: View {
             case .photos: PhotoVideoPicker(onPick: model.addPhotos).ignoresSafeArea()
             case .files: FileVideoPicker(onPick: model.addFiles).ignoresSafeArea()
             case .settings: SettingsScreen()
+            case .link: LinkImportScreen()
             }
         }
         .confirmationDialog("Удалить «\(deleting?.title ?? "")»?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
@@ -103,6 +105,8 @@ struct LibraryScreen: View {
                 Button { sheet = .photos } label: { Label("Фото", systemImage: "photo").frame(maxWidth: .infinity) }
             }
             .buttonStyle(.glass).controlSize(.large)
+            Button { sheet = .link } label: { Label("По ссылке", systemImage: "link").frame(maxWidth: .infinity) }
+                .buttonStyle(.glass).controlSize(.large)
             Text("MKV, AVI, MP4, MOV, WMV, TS, WebM, FLV, VOB и другие. Можно выбрать сразу несколько.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
