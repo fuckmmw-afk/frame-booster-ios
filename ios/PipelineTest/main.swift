@@ -54,6 +54,12 @@ Thread.detachNewThread { sleep(240); print("FAIL зависание"); exit(2) }
 
 let source = try WorkFiles.new(name: "source.mov")
 try await makeSource(source)
+check(mp_has_video(source.path) == 1, "в исходнике есть видео")
+let audioOnlyURL = source.deletingLastPathComponent().appendingPathComponent("audio.m4a")
+let audioOnly = AVAssetExportSession(asset: AVURLAsset(url: source), presetName: AVAssetExportPresetAppleM4A)!
+try await audioOnly.export(to: audioOnlyURL, as: .m4a)
+check(mp_has_video(audioOnlyURL.path) == 0, "файл без видеодорожки отклонён")
+try FileManager.default.removeItem(at: audioOnlyURL)
 let video = try await SourceVideo.load(url: source, name: "source.mov")
 print("источник:", video.width, video.height, video.fps, video.duration)
 check(video.fps == 25 && !video.isVariableRate, "частота определена: \(video.rateText)")

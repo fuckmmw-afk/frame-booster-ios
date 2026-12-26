@@ -586,6 +586,31 @@ static int run(Job *j, const char *input, const char *output, int force, mp_prog
     return 0;
 }
 
+int mp_has_video(const char *input) {
+    AVFormatContext *in = NULL;
+    if (avformat_open_input(&in, input, NULL, NULL) < 0) return 0;
+    int found = 0;
+    if (avformat_find_stream_info(in, NULL) >= 0) {
+        int has_track = 0;
+        for (unsigned i = 0; i < in->nb_streams; i++) {
+            AVStream *stream = in->streams[i];
+            if (stream->codecpar->codec_type == AVMEDIA_TYPE_VIDEO &&
+                !(stream->disposition & AV_DISPOSITION_ATTACHED_PIC)) has_track = 1;
+        }
+        AVPacket *packet = has_track ? av_packet_alloc() : NULL;
+        while (packet && av_read_frame(in, packet) >= 0) {
+            AVStream *stream = in->streams[packet->stream_index];
+            found = stream->codecpar->codec_type == AVMEDIA_TYPE_VIDEO &&
+                    !(stream->disposition & AV_DISPOSITION_ATTACHED_PIC) && packet->size > 0;
+            av_packet_unref(packet);
+            if (found) break;
+        }
+        av_packet_free(&packet);
+    }
+    avformat_close_input(&in);
+    return found;
+}
+
 int mp_audio_tracks(const char *input) {
     AVFormatContext *in = NULL;
     int count = 0;

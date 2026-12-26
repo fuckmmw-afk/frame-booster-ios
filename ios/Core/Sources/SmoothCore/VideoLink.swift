@@ -2,7 +2,7 @@ import Foundation
 
 public enum VideoLink {
     public enum Problem: LocalizedError, Equatable {
-        case invalid, kinopoisk, youtube, playlist, page, unsupported, http(Int)
+        case invalid, kinopoisk, youtube, playlist, page, unsupported, placeholder, http(Int)
 
         public var errorDescription: String? {
             switch self {
@@ -12,6 +12,8 @@ public enum VideoLink {
             case .playlist: return "Из плейлистов поддерживаются открытые M3U8 с готовой записью."
             case .page: return "На странице не найдена доступная ссылка на видео. Вставьте прямую ссылку на файл."
             case .unsupported: return "По ссылке нет поддерживаемого видеофайла."
+            case .placeholder: return "Плеер отдал заглушку без видео. Запустите фильм и выберите другой источник."
+            case .http(403): return "Сайт отказал в доступе (403). Ссылка могла устареть или требовать сеанс браузера. Выберите другой источник или импортируйте файл."
             case .http(let code): return "Сервер ответил кодом \(code). Проверьте доступ и срок действия ссылки."
             }
         }
@@ -24,6 +26,7 @@ public enum VideoLink {
               url.user == nil, url.password == nil else { throw Problem.invalid }
         let domain = host.trimmingCharacters(in: CharacterSet(charactersIn: "."))
         func matches(_ name: String) -> Bool { domain == name || domain.hasSuffix("." + name) }
+        if matches("cdn-vk.ru") && url.path.lowercased() == "/res/i/video/stub.mp4" { throw Problem.placeholder }
         if matches("kinopoisk.ru") || matches("kinopoisk.com") { throw Problem.kinopoisk }
         if matches("youtube.com") || matches("youtu.be") || matches("youtube-nocookie.com") { throw Problem.youtube }
         if ["m3u", "mpd"].contains(url.pathExtension.lowercased()) { throw Problem.playlist }

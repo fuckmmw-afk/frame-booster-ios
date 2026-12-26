@@ -31,6 +31,9 @@ typedef struct {
 /// Вызывается с рабочего потока; вернуть не 0 — отменить.
 typedef int (*mp_progress)(void *context, double fraction);
 
+/// Есть видеодорожка с данными, кроме обложки.
+int mp_has_video(const char *input);
+
 /// Сколько в файле звуковых дорожек, которые можно прочитать.
 int mp_audio_tracks(const char *input);
 

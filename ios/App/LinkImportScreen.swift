@@ -24,7 +24,7 @@ struct LinkImportScreen: View {
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .disabled(download != nil)
                 } footer: {
-                    Text("Вставьте HTTPS-ссылку на файл или открытую запись M3U8. Для сайтов с плеером откройте браузер и запустите видео. Перед обработкой файл загрузится целиком.")
+                    Text("Вставьте HTTPS-ссылку на файл или открытую запись M3U8. Для сайтов с плеером откройте браузер и запустите видео. Браузер сохраняет данные сайтов. Очистка и режим без поиска для проверок сайта доступны в меню «…». Перед обработкой файл загрузится целиком.")
                 }
                 if let message { Text(message) }
                 if download != nil {
@@ -63,6 +63,21 @@ struct LinkImportScreen: View {
         .onDisappear { download?.cancel() }
     }
 
+    private func validate(_ file: URL) async throws {
+        status = "Проверяю видеодорожку…"
+        do {
+            try Task.checkCancellation()
+            let hasVideo = await Task.detached(priority: .userInitiated) { mp_has_video(file.path) != 0 }.value
+            try Task.checkCancellation()
+            guard hasVideo else {
+                throw AppError("В загруженном файле нет доступной видеодорожки. Файл удалён. Выберите другой источник в плеере.")
+            }
+        } catch {
+            WorkFiles.remove(file)
+            throw error
+        }
+    }
+
     private func start() {
         message = nil
         status = "Загружаю…"
@@ -88,7 +103,7 @@ struct LinkImportScreen: View {
                 }
                 if try HLSImport.matches(temp, url: final, mime: mime) {
                     let file = try await HLSImport.save(temp, base: final, session: session) { status = $0 }
-                    if Task.isCancelled { WorkFiles.remove(file); return }
+                    try await validate(file)
                     let title = final.deletingPathExtension().lastPathComponent
                     model.add(file, name: (title.isEmpty ? "Видео" : title) + "." + file.pathExtension)
                     dismiss()
@@ -99,6 +114,7 @@ struct LinkImportScreen: View {
                 let file = try WorkFiles.new(name: "source." + ext)
                 do { try FileManager.default.moveItem(at: temp, to: file) }
                 catch { WorkFiles.remove(file); throw error }
+                try await validate(file)
                 model.add(file, name: name.isEmpty ? file.lastPathComponent : name)
                 dismiss()
             } catch {
