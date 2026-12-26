@@ -11,3 +11,4 @@ ios/Core/.build/
 ios/*.xcodeproj/
 ios/App/Info.plist
 ios/ffmpeg/
+ios/SafariAction/Info.plist

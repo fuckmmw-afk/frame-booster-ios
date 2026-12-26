@@ -28,6 +28,9 @@ jobs:
           sudo xcode-select -s "$X"
           xcodebuild -version
 
+      - name: Video discovery tests
+        run: node ios/PipelineTest/DiscoveryTests.js
+
       - name: Core tests
         run: swift test --package-path ios/Core
 

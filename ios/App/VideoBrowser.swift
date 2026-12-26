@@ -9,9 +9,10 @@ struct VideoBrowser: View {
     @Environment(\.openURL) private var openURL
     @State private var scanning = true
     @State private var restartURL: URL?
+    @State private var safariHelp = false
     @State private var clearData = false
     @State private var placeholder = false
-    @State private var found: [URL] = []
+    @State private var found: [VideoCandidate] = []
     @State private var showing = false
     @State private var host = ""
     @State private var failure: String?
@@ -32,6 +33,7 @@ struct VideoBrowser: View {
                     Button("Назад", systemImage: "chevron.left") { controls.web?.goBack() }.labelStyle(.iconOnly)
                     Button("Обновить", systemImage: "arrow.clockwise") { controls.web?.reload() }.labelStyle(.iconOnly)
                     Menu {
+                        Button("Как найти видео через Safari", systemImage: "questionmark.circle") { safariHelp = true }
                         Button(scanning ? "Открыть без поиска видео" : "Включить поиск", action: toggleSearch)
                         Button("Открыть в системном браузере", systemImage: "safari") { openURL(currentURL) }
                         Button("Очистить данные сайтов", role: .destructive) { clearData = true }
@@ -48,6 +50,12 @@ struct VideoBrowser: View {
             .navigationTitle(host.isEmpty ? (url.host ?? "") : host)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } } }
+            .alert("Поиск в Safari", isPresented: $safariHelp) {
+                Button("Скопировать адрес страницы") { UIPasteboard.general.string = currentURL.absoluteString }
+                Button("Закрыть", role: .cancel) {}
+            } message: {
+                Text("Откройте страницу в Safari, пройдите проверку и запустите видео. Нажмите «Поделиться» → «Найти видео в Smooth». Выберите источник и вставьте ссылку в Smooth. При установке IPA сохраните расширение SmoothSafari.")
+            }
             .alert("Очистить данные всех сайтов Smooth?", isPresented: $clearData) {
                 Button("Отмена", role: .cancel) {}
                 Button("Очистить", role: .destructive) {
@@ -71,11 +79,11 @@ struct VideoBrowser: View {
                         ForEach(found, id: \.self) { link in
                             Button {
                                 showing = false
-                                choose(link)
+                                choose(link.url)
                             } label: {
                                 VStack(alignment: .leading, spacing: 5) {
-                                    Text(link.host ?? "").font(.headline)
-                                    Text(link.path).lineLimit(3).truncationMode(.middle).font(.caption)
+                                    Text(link.title).font(.headline)
+                                    Text(link.url.path).lineLimit(3).truncationMode(.middle).font(.caption)
                                 }
                             }
                         }
@@ -113,7 +121,7 @@ private struct BrowserPage: UIViewRepresentable {
     let controls: BrowserControls
     let scanning: Bool
     @Binding var placeholder: Bool
-    @Binding var found: [URL]
+    @Binding var found: [VideoCandidate]
     @Binding var host: String
     @Binding var failure: String?
 
@@ -149,12 +157,12 @@ private struct BrowserPage: UIViewRepresentable {
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.frameInfo.securityOrigin.protocol == "https",
-                  let raw = message.body as? String, raw.utf8.count <= 8192 else { return }
-            let link: URL
-            do { link = try VideoLink.parse(raw) }
+                  let raw = message.body as? [String: String] else { return }
+            let link: VideoCandidate
+            do { link = try VideoCandidate(raw) }
             catch VideoLink.Problem.placeholder { page.placeholder = true; return }
             catch { return }
-            guard !page.found.contains(link) else { return }
+            guard !page.found.contains(where: { $0.url == link.url }) else { return }
             page.found = [link] + Array(page.found.prefix(49))
         }
 
@@ -183,32 +191,24 @@ private struct BrowserPage: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
     // Isolated world in each frame. Observe DOM and resource URLs without rewriting player requests.
-    static let scan = #"""
-    (() => {
-      const seen = new Set();
-      function report(raw, media = false) {
-        if (!raw || raw.length > 8192 || seen.size >= 100) return;
-        try {
-          const u = new URL(raw, document.baseURI);
-          if (u.protocol !== 'https:' || seen.has(u.href)) return;
-          const manifest = /(?:^|\/)(?:master|playlist|manifest)\.m3u8(?:\/|$)/i.test(u.pathname) ||
-            ['format', 'type', 'ext'].some(k => /^(?:m3u8|application\/vnd\.apple\.mpegurl)$/i.test(u.searchParams.get(k)));
-          if (!media && !manifest && !/\.(m3u8|mp4|mov|webm|mkv|m4v)$/i.test(u.pathname)) return;
-          seen.add(u.href);
-          window.webkit.messageHandlers.video.postMessage(u.href);
-        } catch {}
-      }
-      function scan() {
-        for (const v of document.querySelectorAll('video,video source')) report(v.currentSrc || v.src, true);
-        for (const e of document.querySelectorAll('meta[property^="og:video"]')) report(e.content);
-      }
-      scan();
-      document.addEventListener('loadstart', scan, true);
-      document.addEventListener('playing', scan, true);
-      setInterval(scan, 2000);
-      performance.getEntriesByType('resource').forEach(e => report(e.name));
-      new PerformanceObserver(list => list.getEntries().forEach(e => report(e.name)))
-        .observe({entryTypes:['resource']});
-    })();
-    """#
+    static let scan: String = {
+        guard let url = Bundle.main.url(forResource: "SmoothMedia", withExtension: "js"),
+              let source = try? String(contentsOf: url, encoding: .utf8) else { return "" }
+        return source + """
+        ;(() => {
+          const seen = new Set();
+          function scan() {
+            smoothScan(document, performance, (url, label) => {
+              if (seen.has(url) || seen.size >= 150) return;
+              window.webkit.messageHandlers.video.postMessage({url, label});
+              seen.add(url);
+            });
+          }
+          document.addEventListener('loadstart', scan, true);
+          document.addEventListener('playing', scan, true);
+          setInterval(scan, 2500);
+          scan();
+        })();
+        """
+    }()
 }

@@ -6,8 +6,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.6.1"
-    CURRENT_PROJECT_VERSION: "7"
+    MARKETING_VERSION: "0.7.0"
+    CURRENT_PROJECT_VERSION: "8"
     IPHONEOS_DEPLOYMENT_TARGET: "26.0"
     TARGETED_DEVICE_FAMILY: "1"
 packages:
@@ -19,7 +19,12 @@ targets:
     platform: iOS
     sources:
       - path: App
+      - path: Discovery/VideoCandidate.swift
+      - path: Discovery/SmoothMedia.js
+        buildPhase: resources
     dependencies:
+      - target: SmoothSafari
+        embed: true
       - package: SmoothCore
     settings:
       base:
@@ -97,6 +102,34 @@ targets:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+  SmoothSafari:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: SafariAction/ActionViewController.swift
+      - path: Discovery/VideoCandidate.swift
+      - path: Discovery/SmoothMedia.js
+        buildPhase: resources
+    dependencies:
+      - package: SmoothCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: space.fuckmmw.smooth.safari
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+    info:
+      path: SafariAction/Info.plist
+      properties:
+        CFBundleDisplayName: Найти видео в Smooth
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.ui-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ActionViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsWebPageWithMaxCount: 1
+            NSExtensionJavaScriptPreprocessingFile: SmoothMedia
 schemes:
   Smooth:
     build:

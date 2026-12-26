@@ -109,8 +109,20 @@ struct LinkImportScreen: View {
                     dismiss()
                     return
                 }
-                let name = http.suggestedFilename ?? final.lastPathComponent
-                let ext = try VideoLink.fileExtension(mime: mime, name: name)
+                var name = http.suggestedFilename ?? final.lastPathComponent
+                let ext: String
+                if ["application/octet-stream", ""].contains(mime),
+                   let reader = try? FileHandle(forReadingFrom: temp) {
+                    defer { try? reader.close() }
+                    let header = try reader.read(upToCount: 8) ?? Data()
+                    if header.dropFirst(4).elementsEqual("ftyp".utf8) { ext = "mp4" }
+                    else { ext = try VideoLink.fileExtension(mime: mime, name: name) }
+                } else {
+                    ext = try VideoLink.fileExtension(mime: mime, name: name)
+                }
+                if final.lastPathComponent.isEmpty || name.isEmpty {
+                    name = (final.host ?? "Видео") + "." + ext
+                }
                 let file = try WorkFiles.new(name: "source." + ext)
                 do { try FileManager.default.moveItem(at: temp, to: file) }
                 catch { WorkFiles.remove(file); throw error }
